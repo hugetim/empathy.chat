@@ -15,6 +15,7 @@ from .. import helper as h
 from .. import portable as t
 from .. import auto_test
 from .. import glob
+from .. import exchange_controller as ec
 from ..network_controller import not_me
 
 
@@ -29,8 +30,7 @@ class MenuForm(MenuFormTemplate):
             + 'or be visible to other users. '
             + 'For help, contact: ' + p.CONTACT_EMAIL,
             dismissible=False)
-    else:
-      self.set_help_link("https://www.loomio.org/join/group/G537YtVTZmNTW1S1KTJnDvUb/")
+    self.set_help_email(p.CONTACT_EMAIL)
     self.connections_link.visible = glob.trust_level >= 2 # show if guest_allowed (DashForm.timer_1)
     self.my_groups_link.visible = glob.trust_level >= 3
     self.test_column_panel.visible = self.item['test_mode']
@@ -49,9 +49,10 @@ class MenuForm(MenuFormTemplate):
     print("refreshing cache")
     glob.populate_lazy_vars(spinner=False)
   
-  def set_help_link(self, url):
-    self.side_help_link.url = url
-    self.link_bar_help.url = url
+  def set_help_email(self, email):
+    for link in (self.side_help_link, self.link_bar_help):
+      link.url = f"mailto:{email}"
+      link.tooltip = f"Email {email}"
     
   def reset_status(self, state):
     """Update form according to current state variables"""
@@ -190,7 +191,7 @@ class MenuForm(MenuFormTemplate):
     random.seed()
     rand_code = "".join([random.choice(charset) for i in range(num_chars)])
     code = "empathy-test-" + rand_code
-    self.test_link.url = "https://meet.jit.si/" + code + "#config.prejoinPageEnabled=false"
+    self.test_link.url = ec.jitsi_room_url(code)
     return code          
     
   def logout_button_click(self, **event_args):
