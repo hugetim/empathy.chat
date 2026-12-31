@@ -150,36 +150,6 @@ def notify_late_for_chat(user, start, waiting_users=[]):
   notify_essential(user, "late for scheduled chat", content, from_name=participant_names)
 
 
-def notify_requests_cancel(user, requester, title):
-  """Notify recipient of cancelled proposal if settings permit"""
-  from .request_interactor import is_included
-  eligibility_specs = accounts.get_eligibility_specs(user)
-  if user['phone'] and eligibility_specs.get('sms') and is_included(eligibility_specs['sms'], requester):
-    _notify_requests_cancel_by(user, requester, title, 'sms')
-  if eligibility_specs.get('email') and is_included(eligibility_specs['email'], requester):
-    _notify_requests_cancel_by(user, requester, title, 'email')
-
-
-def _notify_requests_cancel_by(user, requester, title, medium):
-  print(f"'_notify_requests_cancel_by', {user['email']}, {title}, {medium}")
-  requester_name = sm.name(requester, to_user=user)
-  subject = f"empathy.chat - {title}"
-  content1 = f"{_other_name(requester_name)} has cancelled their empathy chat request."
-  if medium == 'sms':
-    send_sms(sm.phone(user), f"empathy.chat: {content1}")
-  elif medium == 'email':
-    email_send(
-      to_user=user,
-      from_name=_from_name_for_email(requester_name),
-      subject=f"{subject} from {requester_name}",
-      text=f'''Dear {_addressee_name(user)},
-
-{content1}
-
-{_email_unsubscribe()}
-''')
-
-
 def notify_requests(user, requester, requests_info, title, desc):
   """Notify recipient of added/edited requests if settings permit"""
   from .request_interactor import is_included

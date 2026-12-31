@@ -356,12 +356,10 @@ def _cancel_and_notify(user, request_record):
   _withdraw_in_transaction([request_record])
   if request.is_acceptance:
     return
-  eligible_users = all_eligible_users(request, request_record.eligibility_spec)
   other_or_group_requests = _other_or_group_requests(user, request_record)
   if other_or_group_requests:
+    eligible_users = all_eligible_users(request, request_record.eligibility_spec)
     _notify_edit(eligible_users, user, other_or_group_requests.notify_info)
-  else:
-    _notify_cancel(eligible_users, user)
 
 
 @tables.in_transaction
@@ -528,7 +526,6 @@ def notify_edit_bg(user, requests, related_prev_requests):
   _notify_add(new_all_eligible_users - old_all_eligible_users, user, requests.notify_info)
   if requests.notify_info != related_prev_requests.notify_info:
     _notify_edit(new_all_eligible_users & old_all_eligible_users, user, requests.notify_info)
-  _notify_cancel(old_all_eligible_users - new_all_eligible_users, user)
 
 
 def _get_new_eligible_users(user, requests):
@@ -563,8 +560,3 @@ def _notify_add(users, requester, requests_info):
 def _notify_edit(users, requester, requests_info):
   for other_user in users:
     n.notify_requests(other_user, requester, requests_info, "empathy request", " has changed their request for an empathy chat")
-
-
-def _notify_cancel(users, requester):
-  for other_user in users:
-    n.notify_requests_cancel(other_user, requester, "empathy request")
