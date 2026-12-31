@@ -69,7 +69,6 @@ class MenuForm(MenuFormTemplate):
     self.link_bar_home.visible = True
 #     self.link_bar_profile.visible = True
     self.nav_panel.visible = True
-    self.test_link.visible = True 
     for link in self.nav_panel.get_components():
       link.role = ""
     self.content_column_panel.clear()

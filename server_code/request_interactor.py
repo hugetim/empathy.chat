@@ -553,6 +553,7 @@ def eps_to_props(exchange_prospects, user):
       eligible_groups=rep_request.eligible_groups, ### problem
       eligible_starred=rep_request.eligible_starred, ### problem
       eligible_invites=rep_request.eligible_invites, ### problem
+      note=this_ep.exchange_format.note,
       times=times
     )
 
