@@ -2,8 +2,6 @@ from ._anvil_designer import pdf_viewerTemplate
 from anvil import *
 import anvil.server
 import anvil.users
-import anvil.google.auth, anvil.google.drive
-from anvil.google.drive import app_files
 
 class pdf_viewer(pdf_viewerTemplate):
     def __init__(self, url, **properties):

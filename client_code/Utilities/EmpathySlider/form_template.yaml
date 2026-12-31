@@ -1,27 +1,49 @@
-components:
-- event_bindings: {change: slider_1_change}
-  layout_properties: {grid_position: 'ZJDRFM,DAVHQQ'}
-  name: slider_1
-  properties: {max: 10, pips: false, pips_mode: count, pips_stepped: false, pips_values: '3', start: '5', step: 0.2}
-  type: form:C6ZZPAPN4YYF5NVJ:Slider
-container: {type: ColumnPanel}
+components: []
+container:
+  event_bindings:
+    show: form_show
+  properties:
+    background: ''
+    border: ''
+    foreground: ''
+    html: "<div class=\"range\">\n  <input type=\"range\" id=\"range\">\n  <div class=\"ticks\" id=\"ticks\">\n    <!-- JS generates the spans\n    <span class=\"tick\">really strongly disagree</span>\n    <span class=\"tick\">disagree</span>\n    <span class=\"tick\">neutral</span>\n\t-->\n  </div>\n</div>\n\n<script>\nfunction scrollSliderIntoView() {\n  \tvar slider = this.find(\"div\");\n    slider[0].scrollIntoView(false);\n  }\n  \nfunction set_tick_labels(comp, array, minval, maxval, step, value) {\n  \n  // need a label array\n  //const array = [\"one\", \"two\", \"three\", \"middle\", \"four\", \"five\", \"six\"]\n\n  // set attributes of range slider\n  //var range = document.getElementById(\"range\")\n  var range = comp.v._anvil.element\n  //var range = this.find(\"input\")\n  range[0].setAttribute('min', minval);\n  range[0].setAttribute('maxval', maxval);\n  range[0].setAttribute('step', step);\n  range[0].setAttribute('value', value);\n  \n  // get the outer \"ticks\" div \n  //var ticks = document.getElementById(\"ticks\");\n  var ticks = this.find(\".ticks\");\n  \n  // for i in label array:\n  if (array.length > 1) {\n\tarray.forEach(function (item, index) {\n    \n      \t// create a span\n  \t\tvar span = document.createElement(\"SPAN\");\n  \n  \t\t// set text to indexed label, set class, append\n  \t\tspan.textContent = item;\n  \t\tspan.setAttribute('class', 'tick');\n  \t\tticks[0].appendChild(span)\n    \n  \t// console.log(item, index);\n    \n\t});\n  }\n}\n  \n  \nfunction set_behavior(value, minval, maxval, step) {\n  var slider = this.find(\"input\");\n\n  slider.on(\"input\", function() {\n    var newValue = slider.parent().find(\"input\").val();\n    anvil.call(slider, \"slider_change\", newValue);\n  })\n  \n  slider.prop({\n    \"value\": value,\n    \"min\": minval,\n    \"max\": maxval,\n    \"step\": step\n  });\n}\n  \n  \nfunction set_disabled(disabled) {\n  var slider = this.find(\"input\");\n  \n  slider.prop({\n    \"disabled\": disabled,\n  });\n}\n  \n  \n</script>\n\n<style>\n  \n.range {\n  padding-top: 5%;\n  height: 100%;\n  /* padding-bottom: -40px; */\n  padding-right: 10px; /* 15px */\n  padding-left: 10px;\n  }\n  \ninput[type=range] {\n  -webkit-appearance: none;\n  display: block;\n  margin: 0;\n  width: 100%;\n  background: transparent;\n}\n  \ninput[type=\"range\"]:focus\n{\n    outline: none;\n}\n  \ninput[type=range]::-webkit-slider-runnable-track {\n  -webkit-appearance: none;\n  width: 100%;\n  /* padding-top: 2px; */\n  height: 4px; /* 40px*/\n  color: transparent;\n  background: lightgray;\n  border-radius: 7px; /* 999px */\n  /* border: none; */\n}\n  \ninput[type=\"range\"]:focus::-webkit-slider-runnable-track\n{\n    background: lightgray;\n}\n  \ninput[type=range]::-moz-range-track {\n  -webkit-appearance: none;\n  width: 100%;\n  height: 4px;\n  color: transparent;\n  background: lightgray;\n  border-radius: 7;\n  border: none;\n}\n  \ninput[type=range]::-ms-track {\n  -webkit-appearance: none;\n  width: 100%;\n  height: 4px;\n  color: transparent;\n  background: lightgray;\n  border-radius: 7px;\n  border: none;\n}\n  \ninput[type=range]::-ms-fill-lower {\n  display: none;\n}\n  \ninput[type=range]::-ms-fill-upper {\n  display: none;\n}\n  \ninput[type=range]::-webkit-slider-thumb {\n  -webkit-appearance: none;\n  height: 30px; /* 40px */\n  width: 30px; /* 40px */\n  margin-top: -15px; \n  border-radius: 50%; /* 30px */\n  border:1px solid #2196F3;\n  cursor: pointer;\n  background: #2196F3;\n  /* box-shadow: 0px 2px 10px -2px black(1); */\n}\n  \ninput[type=range]::-moz-range-thumb {\n  -webkit-appearance: none;\n  height: 30px;\n  width: 30px;\n  border-radius: 50%;\n  border:1px solid #2196F3;\n  background: #2196F3;\n}\n  \ninput[type=range]::-ms-thumb {\n  -webkit-appearance: none;\n  height: 30px;\n  width: 30px;\n  border-radius: 50%;\n  background: black;\n  border:1px solid #2196F3;\n  box-shadow: 0px 2px 10px -2px black(1);\n}\n  \n.ticks {\n  display: flex;\n  justify-content: space-between;\n  padding: 30px 14px; /* 10px 20px;  top, right, I think*/\n}\n\n.tick {\n    position: relative;\n    display: flex;\n    justify-content: center;\n    width: 1px;\n    margin-top: 10px;\n}\n.tick::before {\n    content: \"\";\n    position: absolute;\n    top: -20px; /* */\n    width: 1px;\n    background: gray;\n    height: 10px;\n}\n</style>"
+    role: null
+    tooltip: ''
+    visible: true
+  type: HtmlTemplate
 custom_component: true
 events:
-- {default_event: true, name: change}
+- default_event: true
+  description: When the slider is moved
+  name: change
 is_package: true
 properties:
 - allow_binding_writeback: true
-  binding_writeback_events: [change]
+  binding_writeback_events:
+  - change
   default_binding_prop: true
-  important: true
+  default_value: 5
   name: value
   type: number
-- {default_value: 0, important: true, name: minval, type: number}
-- {default_value: 10, important: true, name: maxval, type: number}
-- {default_value: 1, important: true, name: step, type: number}
-- default_value: [strongly disagree, neutral, strongly agree]
-  important: true
+- default_value: 0
+  name: minval
+  type: number
+- default_value: 10
+  name: maxval
+  type: number
+- default_value: 1
+  name: step
+  type: number
+- default_value:
+  - strongly disagree
+  - neutral
+  - strongly agree
   name: labels
   type: text[]
-- {default_value: true, important: true, name: visible, type: boolean}
-- {default_value: true, important: true, name: enabled, type: boolean}
+- default_value: true
+  name: is_visible
+  type: boolean
+- allow_binding_writeback: false
+  default_value: true
+  name: enabled
+  type: boolean

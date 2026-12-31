@@ -663,7 +663,7 @@ secrets:
   admin_email:
     type: secret
     value: {? '' : BaoOfWcRFCExgZgnpZo6Q1myXzC8OZttbYZlDm72n8sdiEWiEHt9QcpphUYClBnVAc71E3dV66KUcXjuwLviqv3b3lq2Q7LRoa/V2tbgSaEEi4q4tzBVHu5hTNXAriwCobmYr5F7IZIGOeQPmbxDSQ==, RADLAS5MQEOV4K2C: fVY8pLuWZp8T+41jtaOP15qjfjGwEw6W3MDa/1XnaKaH+AsxTNjpSD7ov8NYSprx+XPwM1QiTDkIi9ig6LmMNVWUMIhGLYN9HnTcMNCc2GAYFYZL0zU9X3TbbplrFImqCe1ESqEYUZUzjBWKKe+XabyX47A=}
-  encryption_key:
+  new_key:
     type: key
     value: {? '' : owBRTMfdGiFcg6OrOwAFHxPUqiPdepcLs5NxphK+FaMTvAlm10Ve9ei9/rAwTOa2dHqUtiqBOuaI34DSz0VM1x4jN2nL89oYeuAFHU6yxxPbAvUaf6D6q8vc0t9lT5Enr42Nm8G1MV2qdn1l2A0fUACeoaoaj00=}
   test_user_email:
