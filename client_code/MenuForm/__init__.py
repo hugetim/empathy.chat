@@ -15,6 +15,7 @@ from .. import helper as h
 from .. import portable as t
 from .. import auto_test
 from .. import glob
+from .. import exchange_controller as ec
 from ..network_controller import not_me
 
 
@@ -69,6 +70,7 @@ class MenuForm(MenuFormTemplate):
     self.link_bar_home.visible = True
 #     self.link_bar_profile.visible = True
     self.nav_panel.visible = True
+    self.test_link.visible = True 
     for link in self.nav_panel.get_components():
       link.role = ""
     self.content_column_panel.clear()
@@ -189,7 +191,7 @@ class MenuForm(MenuFormTemplate):
     random.seed()
     rand_code = "".join([random.choice(charset) for i in range(num_chars)])
     code = "empathy-test-" + rand_code
-    self.test_link.url = "https://meet.jit.si/" + code + "#config.prejoinPageEnabled=false"
+    self.test_link.url = ec.jitsi_room_url(code)
     return code          
     
   def logout_button_click(self, **event_args):
