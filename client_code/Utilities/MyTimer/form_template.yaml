@@ -7,7 +7,7 @@ components:
     type: TextBox
   - layout_properties: {}
     name: label_1
-    properties: {spacing_above: none, text: ':'}
+    properties: {font_size: 16, spacing_above: none, text: ':'}
     type: Label
   - event_bindings: {focus: _text_box_focus, lost_focus: _seconds_text_box_lost_focus, pressed_enter: _seconds_text_box_lost_focus}
     layout_properties: {width: 36}
