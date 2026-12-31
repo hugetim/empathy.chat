@@ -26,12 +26,12 @@ def plain_label(text):
 
 
 def size_desc(prop, time):
-  """Describe a request that isn't just for a pair, e.g., 'triad: 1 more needed'"""
+  """Describe a request that isn't just for a pair, e.g., 'triad: needs 1 more'"""
   n_needed = prop.min_size - 1 - len(time.users_accepting)
   if prop.own or glob.logged_in_user_id in time.users_accepting:
     n_needed = max(1, n_needed) # not scheduled yet, so those who have accepted must not be open to each other
   size_text = {(3, 3): "triad", (2, 3): "pair or triad"}.get((prop.min_size, prop.max_size), f"{prop.min_size} to {prop.max_size} people")
-  return f"{size_text}: {n_needed} more needed" if n_needed > 0 else f"{size_text}: room for 1 more"
+  return f"{size_text}: needs {n_needed} more" if n_needed > 0 else f"{size_text}: room for 1 more"
 
 
 def unique_row_desc(prop_times, item):

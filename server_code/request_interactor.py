@@ -76,11 +76,8 @@ def edit_requests(user, requests):
   manager.check_and_save(user, requests)
   if manager.exchange:
     ei.ping(user, manager.exchange, is_addition=manager.is_addition)
-  elif requests[0].is_acceptance:
-    _notify_acceptance(user, requests[0], "has accepted", "We'll let you know once there are enough people.")
   else:
     manager.notify_edit()
-  _notify_released(user, manager.released)
   return requests.or_group_id
 
 
@@ -356,10 +353,8 @@ def _cancel_and_notify(user, request_record):
   request = request_record.entity
   if request_record.user != user or not request.current or _is_booked(request):
     return
-  released = _withdraw_in_transaction([request_record])
+  _withdraw_in_transaction([request_record])
   if request.is_acceptance:
-    _notify_acceptance(user, request, "is no longer able to join", "Your request is still open to others.")
-    _notify_released(user, released)
     return
   eligible_users = all_eligible_users(request, request_record.eligibility_spec)
   other_or_group_requests = _other_or_group_requests(user, request_record)
@@ -367,7 +362,6 @@ def _cancel_and_notify(user, request_record):
     _notify_edit(eligible_users, user, other_or_group_requests.notify_info)
   else:
     _notify_cancel(eligible_users, user)
-  _notify_released(user, released)
 
 
 @tables.in_transaction
@@ -528,7 +522,8 @@ def joinable_groups(user, request_records, booked=()):
 
 @sm.background_task_with_reporting
 def notify_edit_bg(user, requests, related_prev_requests):
-  new_all_eligible_users = _get_new_eligible_users(user, requests)
+  users_accepted = {sm.get_other_user(u_id) for r in requests for u_id in r.with_users} # they'll hear once there are enough people
+  new_all_eligible_users = _get_new_eligible_users(user, requests) - users_accepted
   old_all_eligible_users = _get_old_eligible_users(related_prev_requests)
   _notify_add(new_all_eligible_users - old_all_eligible_users, user, requests.notify_info)
   if requests.notify_info != related_prev_requests.notify_info:
@@ -558,31 +553,6 @@ def _get_old_eligible_users(related_prev_requests):
     old_r0 = related_prev_requests[0]
     old_eligibility_spec = repo.eligibility_spec(old_r0)
     return all_eligible_users(old_r0, old_eligibility_spec)
-
-
-def _notify_acceptance(user, request, verb_phrase, next_step):
-  """Let those whose requests were accepted know that `user` has accepted or withdrawn"""
-  if request.start_now:
-    return # they're already in the waiting room, where they can see who else is waiting
-  for user_id in request.with_users:
-    other_user = sm.get_other_user(user_id)
-    n.notify_essential_bg(
-      other_user, "request update",
-      f"{sm.name(user, to_user=other_user)} {verb_phrase} the empathy chat you requested, "
-      f"starting {n.when_str(request.start_dt, other_user)}. {next_step}",
-    )
-
-
-def _notify_released(user, acceptance_records):
-  """Let users know if everyone whose request they had accepted is gone"""
-  for rr in acceptance_records:
-    if not rr.entity.start_now and rr.user != user and not rr.entity.with_users:
-      next_step = " Your acceptance is still open to others, as a request of your own (which you can change or cancel)." if rr.entity.current else ""
-      n.notify_essential_bg(
-        rr.user, "request no longer available",
-        f"{sm.name(user, to_user=rr.user)} is no longer available for the empathy chat you had accepted, "
-        f"starting {n.when_str(rr.entity.start_dt, rr.user)}.{next_step}",
-      )
 
 
 def _notify_add(users, requester, requests_info):
