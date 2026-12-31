@@ -152,7 +152,7 @@ class ExchangeState(PendingState):
       glob.publisher.publish("match.waiting_note", "new_waiting_note")
     if (self.slider_status != prev.slider_status or self.other_names != prev.other_names):
       glob.publisher.publish("match.slider", "slider_update")
-    if len(self.messages_plus) > len(prev.messages_plus):
+    if len(self.messages_plus) > len(prev.messages_plus) or len(self.them) != len(prev.them): # messages depend on who's here
       glob.publisher.publish("match.messages", "messages_update")
     if diff_external_i is not None:
       glob.publisher.publish("match.external", "other_external_change", content=diff_external_i)

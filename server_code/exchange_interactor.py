@@ -100,7 +100,6 @@ def _join_exchange_update(user, exchange_id):
   if exchange.must_gather_first and not exchange.has_started:
     user['status'] = "waiting"
   else:
-    exchange_record.close_requests()
     for u in exchange_record.users:
       if u.get_id() in exchange.currently_matched_user_ids:
         u['status'] = "matched"
@@ -344,16 +343,17 @@ class ExchangeLeaver:
 
   def _leave_others_to_continue(self, exchange_record, user):
     exchange = exchange_record.entity
-    if exchange.my['entered_dt']:
+    had_entered = bool(exchange.my['entered_dt'])
+    if had_entered:
       user['status'] = None
-    if self.has_started and exchange.my['entered_dt']:
+    if self.has_started and had_entered:
       exchange.my['complete_dt'] = sm.now() # still listed, so that the others can see who has left
     else:
       RequestRecord.from_id(exchange.my['request_id']).close()
       exchange.participants.remove(exchange.my)
       exchange.set_my(self.remaining_user_ids[0])
     exchange_record.save()
-    if not exchange.already_commenced:
+    if not exchange.already_commenced or not (exchange.start_now or had_entered):
       self._reopen_requests(exchange)
 
   def _return_others_to_waiting(self, exchange_record, others_rows):

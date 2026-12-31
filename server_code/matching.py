@@ -14,26 +14,29 @@ def potential_matches(new_requests, other_requests, booked=(), is_allowed=None):
   return [ep for ep in eps if is_allowed is None or is_allowed(ep)]
 
 
-def open_groups(requests, booked=(), is_allowed=None, joining_user_id=None):
-  """Return every ExchangeProspect that can be made from `requests` (having all their with_users, counting anyone joining)"""
+def open_groups(requests, booked=(), is_allowed=None):
+  """Return every ExchangeProspect that can be made from `requests`"""
   units = _units(requests, booked)
   eps = []
   for i, unit in enumerate(units):
     eps.append(ExchangeProspect(unit))
     eps.extend(_extensions(unit, units[i+1:]))
-  return [ep for ep in eps if ep.missing_users <= {joining_user_id} and (is_allowed is None or is_allowed(ep))]
+  return [ep for ep in eps if is_allowed is None or is_allowed(ep)]
 
 
 def selected_exchange(exchange_prospects):
-  """Return the best of those which have enough people: earliest, then largest, then first requested (or None)"""
+  """Return the best of those which have enough people: earliest, then the one parting the fewest people from
+  someone whose request they accepted, then largest, then first requested (or None)
+  """
   has_enough = [ep for ep in exchange_prospects if ep.has_enough]
-  return min(has_enough, key=lambda ep: (ep.start_dt, -len(ep), ep.create_dt), default=None)
+  return min(has_enough, key=lambda ep: (ep.start_dt, len(ep.missing_users), -len(ep), ep.create_dt), default=None)
 
 
 def _units(requests, booked):
   """Split requests into lists that can only be matched as a whole
 
-  That is, the requests of a scheduled exchange stay together, and so do an acceptance and what it accepted.
+  That is, the requests of a scheduled exchange stay together. (An acceptance isn't tied to what it accepted, so that
+  accepting a request never makes it harder for others to accept it.)
   """
   request_ids = {r.request_id for r in requests}
   complete = [ids for ids in map(set, booked) if ids <= request_ids]
@@ -42,18 +45,11 @@ def _units(requests, booked):
   for request in requests:
     if request.request_id in closed_ids:
       continue
-    tied_units = [unit for unit in units if any(_are_tied(request, r, complete) for r in unit)]
+    booked_ids = next((ids for ids in complete if request.request_id in ids), ())
+    tied_units = [unit for unit in units if any(r.request_id in booked_ids for r in unit)]
     units = [unit for unit in units if unit not in tied_units]
     units.append([r for unit in tied_units for r in unit] + [request])
   return units
-
-
-def _are_tied(request1, request2, booked):
-  is_accepted = request1.user in request2.with_users or request2.user in request1.with_users
-  return (
-    (is_accepted and request1.has_same_slot(request2))
-    or any(request1.request_id in ids and request2.request_id in ids for ids in booked)
-  )
 
 
 def _extensions(base, units):

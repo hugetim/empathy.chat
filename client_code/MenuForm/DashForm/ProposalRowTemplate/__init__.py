@@ -26,10 +26,12 @@ def plain_label(text):
 
 
 def size_desc(prop, time):
-  """Describe a request that isn't just for a pair, e.g., '(triad: 1 more needed)'"""
+  """Describe a request that isn't just for a pair, e.g., 'triad: 1 more needed'"""
   n_needed = prop.min_size - 1 - len(time.users_accepting)
+  if prop.own or glob.logged_in_user_id in time.users_accepting:
+    n_needed = max(1, n_needed) # not scheduled yet, so those who have accepted must not be open to each other
   size_text = {(3, 3): "triad", (2, 3): "pair or triad"}.get((prop.min_size, prop.max_size), f"{prop.min_size} to {prop.max_size} people")
-  return f"({size_text}: {n_needed} more needed)" if n_needed > 0 else f"({size_text}: room for 1 more)"
+  return f"{size_text}: {n_needed} more needed" if n_needed > 0 else f"{size_text}: room for 1 more"
 
 
 def unique_row_desc(prop_times, item):
@@ -63,7 +65,8 @@ class ProposalRowTemplate(ProposalRowTemplateTemplate):
                      })
     time = self.item['prop_time']
     self.init_users_flow_panel(prop, time)
-    self.item.update({'duration': t.DURATION_TEXT[time.duration],
+    size_line = f"\n{size_desc(prop, time)}" if prop.max_size > 2 else ""
+    self.item.update({'duration': t.DURATION_TEXT[time.duration] + size_line,
                       'expire_date': time.expire_date,})
     if time.start_now:
       self.item['start_time'] = "Now (ready to start)"
@@ -91,8 +94,6 @@ class ProposalRowTemplate(ProposalRowTemplateTemplate):
       self.users_flow_panel.add_component(plain_label("accepted by:"))
     for u_id in others_accepting:
       self.users_flow_panel.add_component(name_component(u_id, names))
-    if prop.max_size > 2:
-      self.users_flow_panel.add_component(plain_label(size_desc(prop, time)))
     
   def update_expire_seconds(self, time_left):
     self.item['expires_in'] = h.seconds_to_words(time_left.total_seconds())

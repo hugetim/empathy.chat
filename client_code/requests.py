@@ -49,17 +49,14 @@ class Request:
     self.current = current
 
   @staticmethod
-  def to_accept(user_id, accepted, eligibility=None):
+  def to_accept(user_id, accepted, eligibility):
     """Return user's request to join those in `accepted` (an ExchangeProspect), on the same terms
 
-    `eligibility`: who else may join (if there would still be room), as a dict of eligible_* arguments
+    `eligibility`: who else may join (or replace someone), as a dict of eligible_* arguments
     """
     now = h.now()
-    fills_last_place = len(accepted) + 1 >= accepted.max_size
-    if fills_last_place and accepted.max_size == 2:
+    if accepted.max_size == 2:
       eligibility = dict(eligible_users=list(accepted.users))
-    elif fills_last_place or not eligibility:
-      eligibility = dict(eligible_all=True) # leave it to those accepted to choose any replacement
     return Request(
       or_group_id=str(uuid.uuid4()),
       user=user_id,
@@ -78,7 +75,10 @@ class Request:
 
   @property
   def is_acceptance(self):
-    """Whether this was made by accepting others' requests (rather than being a request of the user's own)"""
+    """Whether this was made by accepting others' requests (rather than being a request of the user's own)
+
+    If everyone accepted becomes unavailable, it carries on as a request of the user's own.
+    """
     return bool(self.with_users)
   
   @property
@@ -245,10 +245,6 @@ class ExchangeProspect:
     return {u for r in self for u in r.with_users} - set(self.users)
 
   @property
-  def is_with_users_satisfied(self):
-    return not self.missing_users
-  
-  @property
   def min_size(self):
     return max([r.min_size for r in self.requests])
 
@@ -258,7 +254,7 @@ class ExchangeProspect:
 
   @property
   def has_enough(self):
-    return len(self) >= self.min_size and self.is_with_users_satisfied
+    return len(self) >= self.min_size
 
   @property
   def is_full(self):

@@ -2,6 +2,7 @@ import anvil.server
 from anvil import tables
 from .requests import Request, Requests, ExchangeProspect, have_conflicts
 from .exchanges import Exchange
+from .groups import Group
 from .relationship import Relationship
 from .matching import Eligibility, potential_matches, open_groups, selected_exchange, relationships, is_included
 from . import request_gateway
@@ -32,7 +33,7 @@ def reset_repo():
 def accept_request(user, request_id, users_accepting=(), eligibility=None):
   """Join the user who made this request, along with `users_accepting` (ids of any others who already have)
 
-  `eligibility`: who else may join (if there would still be room), as a dict of eligible_* arguments
+  `eligibility`: who else may join, as a dict of eligible_* arguments (default: whoever the user last chose for a request)
   """
   host_request = repo.RequestRecord.from_id(request_id).entity
   others_accepting = [
@@ -42,7 +43,15 @@ def accept_request(user, request_id, users_accepting=(), eligibility=None):
   if not host_request.current or len(others_accepting) != len(users_accepting):
     raise InvalidRequestError(UNAVAILABLE_MESSAGE)
   accepted = ExchangeProspect([host_request, *others_accepting])
-  add_requests(user, Requests([Request.to_accept(user.get_id(), accepted, eligibility)]))
+  add_requests(user, Requests([Request.to_accept(user.get_id(), accepted, eligibility or _default_eligibility(user))]))
+
+
+def _default_eligibility(user):
+  if not user['default_request']:
+    return dict(eligible_all=True)
+  eligibility = dict(user['default_request']['eligible'])
+  group_ids = eligibility.pop('eligible_groups', [])
+  return dict(eligible_groups=[Group(group_id=g_id) for g_id in group_ids if repo.get_group_row_by_id(g_id)], **eligibility)
 
 
 def add_requests(user, requests, link_key=""):
@@ -96,7 +105,7 @@ class RequestManager:
     self._user_id = user.get_id()
     self.exchange = None
     self.is_addition = False # whether joining an exchange already scheduled
-    self.released = [] # others' acceptances which had to be cancelled
+    self.released = [] # others' acceptances of requests that are no longer available
 
   @tables.in_transaction
   def check_and_save(self, user, requests):
@@ -111,8 +120,10 @@ class RequestManager:
       if any(rr.entity.has_same_slot(prev) for prev in self._related_prev_requests)
     ]
     exchange_prospects, booked_records = self._find_matches(requests, other_records)
-    if requests[0].is_acceptance and not any(ep.is_with_users_satisfied for ep in exchange_prospects):
-      raise InvalidRequestError(UNAVAILABLE_MESSAGE)
+    if requests[0].is_acceptance:
+      exchange_prospects = [ep for ep in exchange_prospects if set(requests[0].with_users) <= set(ep.users)]
+      if not exchange_prospects:
+        raise InvalidRequestError(UNAVAILABLE_MESSAGE)
     match = selected_exchange(exchange_prospects)
     if match:
       requests = Requests([match.my_request(self._user_id)]) # the others in the or_group are no longer needed
@@ -164,7 +175,7 @@ class RequestManager:
       request.request_id = request_record.record_id
 
   def _release_acceptances(self, acceptance_records, requests, match):
-    """Cancel acceptances of the user's requests that no longer work after an edit"""
+    """Release acceptances of the user's requests that no longer work after an edit"""
     eligibility = Eligibility(acceptance_records, self._user, requests)
     already_released_ids = {rr.record_id for rr in self.released}
     for rr in acceptance_records:
@@ -195,6 +206,14 @@ class RequestManager:
     or_group_ids = [r.or_group_id for r in match]
     alternatives = [rr for rr in repo.requests_by_or_group(or_group_ids, records=True) if rr.record_id not in match.request_ids]
     self.released += _withdraw(alternatives)
+    for rr in repo.current_requests(records=True):
+      if rr.record_id not in match.request_ids:
+        for r in match:
+          if r.user in rr.entity.with_users and r.has_same_slot(rr.entity):
+            self.released += _release(rr, r.user)
+    # for anyone in this exchange, any alternative times they accepted are no longer needed
+    unneeded = [rr for rr in self.released if rr.entity.user in match.users and not rr.entity.with_users]
+    self.released = [rr for rr in self.released if rr not in unneeded] + _withdraw(unneeded)
 
   def _update_exchange_user_statuses(self, users):
     if not self.exchange.start_now:
@@ -241,10 +260,7 @@ def _relevant_request_records(requests, user, now):
 
 
 def _withdraw(request_records):
-  """Cancel requests, along with any acceptances of them that would be left with nobody else to meet
-
-  Return the records of those acceptances
-  """
+  """Cancel requests, releasing any acceptances of them (and returning the records of those)"""
   released = []
   for rr in request_records:
     if rr.entity.current:
@@ -256,20 +272,22 @@ def _withdraw(request_records):
 
 
 def _release(acceptance_record, user_id):
-  """Note that user_id is no longer among those accepted, cancelling if that leaves nobody"""
-  with_users = [u_id for u_id in acceptance_record.entity.with_users if u_id != user_id]
-  if with_users:
-    acceptance_record.entity.with_users = with_users
+  """Note that user_id is no longer among those accepted, leaving the acceptance open to others unless it was just for a pair"""
+  request = acceptance_record.entity
+  request.with_users = [u_id for u_id in request.with_users if u_id != user_id]
+  if request.max_size == 2:
+    acceptance_record.cancel()
+  else:
     acceptance_record.save()
-    return []
-  return [acceptance_record] + _withdraw([acceptance_record])
+  return [acceptance_record]
 
 
 def _prune_expired(request_records, now):
   """Cancel the expired requests, returning the records of those still current"""
   expired = [rr for rr in request_records if rr.entity.is_expired(now)]
-  dropped_ids = {rr.record_id for rr in expired + _withdraw(expired)}
-  return [rr for rr in request_records if rr.record_id not in dropped_ids]
+  released = {rr.record_id: rr for rr in _withdraw(expired)}
+  up_to_date_records = [released.get(rr.record_id, rr) for rr in request_records if rr not in expired]
+  return [rr for rr in up_to_date_records if rr.entity.current]
 
 
 def waiting_expire_dt():
@@ -286,7 +304,7 @@ def waiting_note(user, request):
   if request.min_size < 3:
     return ""
   other_ids = {*request.with_users, *(r.user for r in repo.acceptances_of(user) if r.has_same_slot(request))}
-  n_needed = request.min_size - 1 - len(other_ids)
+  n_needed = max(1, request.min_size - 1 - len(other_ids)) # those who have accepted might not be open to each other
   names = h.series_str([sm.get_other_user(u_id)['first_name'] for u_id in other_ids])
   already = f"{names} is waiting too. " if other_ids else ""
   return f"{already}Waiting for {n_needed} more {'person' if n_needed == 1 else 'people'} to join..."
@@ -341,6 +359,7 @@ def _cancel_and_notify(user, request_record):
   released = _withdraw_in_transaction([request_record])
   if request.is_acceptance:
     _notify_acceptance(user, request, "is no longer able to join", "Your request is still open to others.")
+    _notify_released(user, released)
     return
   eligible_users = all_eligible_users(request, request_record.eligibility_spec)
   other_or_group_requests = _other_or_group_requests(user, request_record)
@@ -502,7 +521,7 @@ def joinable_groups(user, request_records, booked=()):
   if not others_records:
     return []
   eligibility = Eligibility(others_records, user)
-  others_groups = open_groups([rr.entity for rr in others_records], booked, eligibility.is_allowed, joining_user_id=user_id)
+  others_groups = open_groups([rr.entity for rr in others_records], booked, eligibility.is_allowed)
   groups = [ep for ep in others_groups if eligibility.can_join(user_id, ep)]
   return [ep for ep in groups if not any(set(ep.request_ids) < set(ep2.request_ids) for ep2 in groups)]
 
@@ -555,13 +574,14 @@ def _notify_acceptance(user, request, verb_phrase, next_step):
 
 
 def _notify_released(user, acceptance_records):
-  """Let users know that a request they had accepted is gone"""
+  """Let users know if everyone whose request they had accepted is gone"""
   for rr in acceptance_records:
-    if not rr.entity.start_now and rr.user != user:
+    if not rr.entity.start_now and rr.user != user and not rr.entity.with_users:
+      next_step = " Your acceptance is still open to others, as a request of your own (which you can change or cancel)." if rr.entity.current else ""
       n.notify_essential_bg(
         rr.user, "request no longer available",
         f"{sm.name(user, to_user=rr.user)} is no longer available for the empathy chat you had accepted, "
-        f"starting {n.when_str(rr.entity.start_dt, rr.user)}.",
+        f"starting {n.when_str(rr.entity.start_dt, rr.user)}.{next_step}",
       )
 
 
