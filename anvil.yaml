@@ -647,7 +647,11 @@ native_deps:
     </style>
 package_name: empathy_chat
 renamed: true
-runtime_options: {client_version: '3', server_spec: null, server_version: python3-full, version: 2}
+runtime_options:
+  client_version: '3'
+  server_spec: {}
+  server_version: python3-full
+  version: 2
 scheduled_tasks:
 - job_id: CTIKZHRE
   task_name: prune_old_exchanges
