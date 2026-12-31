@@ -1,6 +1,9 @@
 # empathy.chat
 
-A place to exchange NVC empathy. [Click here for more.](https://www.loomio.com/d/Wxhw4u3Z/aims-and-means-the-big-picture-/0)
+A place to exchange [NVC](https://www.nycnvc.org/what-is-nonviolent-communication) (Nonviolent Communication) empathy:
+
+* a **network** of NVC empathy buddies
+* a **platform** leaders can use to foster empathy buddy chats within groups
 
 Note: The [published branch](https://github.com/hugetim/empathy.chat/tree/published) is the code deployed at https://empathy.chat.
 
@@ -13,9 +16,9 @@ Note: The [published branch](https://github.com/hugetim/empathy.chat/tree/publis
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE.txt) file for details.
 
-### Governance and Acknowledgments
+### Contact
 
-* [Click here](https://www.loomio.com/d/PQvJ9HEU/governance-who-makes-final-decisions-about-how-empathy-chat-works-/0)
+* For questions or feedback, including about how decisions are made for empathy.chat, email support@empathy.chat.
 
 ### Tests and Dependencies
 
