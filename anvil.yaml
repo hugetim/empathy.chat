@@ -653,7 +653,11 @@ native_deps:
     </style>
 package_name: empathy_chat
 renamed: true
-runtime_options: {client_version: '3', server_spec: null, server_version: python3-full, version: 2}
+runtime_options:
+  client_version: '3'
+  server_spec: {}
+  server_version: python3-full
+  version: 2
 scheduled_tasks:
 - job_id: CTIKZHRE
   task_name: prune_old_exchanges
@@ -680,6 +684,14 @@ secrets:
   test_user_email:
     type: secret
     value: {? '' : KRmISsoT+2dK0u/8K3fsrPUGHVeZmp9ebh/JAQW/kg1UITdnMVxlJwM07wyGRdUuwAz2DiUUJ7dh8mavtiIrfgFUTWSeChYDkGXzQ2nTJNtJx5rNeM0q5Rd8USdUsi/YmXgro0A5r8BNgbdzc0zdlPn2tXX5nw==}
+  twilio_account_sid:
+    type: secret
+    value:
+      E6HFYSK4HHRI7BTC: {? '' : OZDVdoEEeqRJ6Nkx0BjLOkhjLwZ4wiFTi2N4hs/YH0PwqUsW2JtSQKKBjB6d6XVs69tkEpDoINNtbhWzXtwiw5CKURNYMT7NKVno/ZraUeyZZe2kSSOQkE6ERm39SXeNnhli4R9jSxU9RE3I2/rCQPC9Afhtphr4l7TnjNiJsrpXFXRd9fPMbti4MHcIyA/AfG722+pDmlRrxO4W1B49VU0BUHEYOl2GSd6hZZmQBHy+tdKoZw==}
+  twilio_auth_token:
+    type: secret
+    value:
+      E6HFYSK4HHRI7BTC: {? '' : rvTCix5Efi0Gru2E288MC3JaPTnTLoZ8v1Vq3ArQBr8l+i7+8d2AQbPSPL4/eUuTys/1lN5LK2r4lTaOPSP8k40JgKc60j5l3s4ErxERFhnPYyRNmM6iksqtg1sYhgezlccLy3fK/acX1P7/Sjzu8gPXEPfacrZ+orfuQ/5e5zoi/URUswFld8bc2eqY3eFm57PTwf2TNSSTIt2HzVlfNOKxgLKjzdL83zP7oYdrXRloGw==}
 services:
 - client_config: {enable_v2: true}
   server_config: {auto_create_missing_columns: false}
