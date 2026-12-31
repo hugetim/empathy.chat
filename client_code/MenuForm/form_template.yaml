@@ -13,7 +13,7 @@ components:
   - event_bindings: {}
     layout_properties: {}
     name: link_bar_help
-    properties: {align: left, background: '', bold: false, border: '', col_spacing: medium, col_widths: '', font: '', font_size: null, foreground: '', icon: 'fa:question-circle', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: '', tooltip: Help, underline: false, url: 'https://www.loomio.org/empathy-chat/', visible: true, wrap_on: mobile}
+    properties: {align: left, background: '', bold: false, border: '', col_spacing: medium, col_widths: '', font: '', font_size: null, foreground: '', icon: 'fa:question-circle', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: '', tooltip: Help, underline: false, url: '', visible: true, wrap_on: mobile}
     type: Link
   layout_properties: {slot: nav-right}
   name: navbar_links
@@ -87,12 +87,12 @@ components:
     - event_bindings: {}
       layout_properties: {grid_position: 'SRQCCK,EEKFMZ'}
       name: help_button
-      properties: {align: left, background: '', bold: false, border: '', enabled: true, font: '', font_size: 13, foreground: '', icon: 'fa:external-link', icon_align: left, italic: false, role: raised, spacing_above: small, spacing_below: small, text: 'Help / Feedback  ', tooltip: '', underline: false, visible: true}
+      properties: {align: left, background: '', bold: false, border: '', enabled: true, font: '', font_size: 13, foreground: '', icon: 'fa:envelope-o', icon_align: left, italic: false, role: raised, spacing_above: small, spacing_below: small, text: 'Help / Feedback  ', tooltip: '', underline: false, visible: true}
       type: Button
     event_bindings: {}
     layout_properties: {grid_position: 'CJJMND,GLGDSX'}
     name: side_help_link
-    properties: {align: left, background: '', bold: false, border: '', col_spacing: medium, col_widths: '{}', font: '', font_size: null, foreground: '', icon: '', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: '', tooltip: '', underline: false, url: 'https://www.loomio.org/empathy-chat/', visible: true, wrap_on: mobile}
+    properties: {align: left, background: '', bold: false, border: '', col_spacing: medium, col_widths: '{}', font: '', font_size: null, foreground: '', icon: '', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: '', tooltip: '', underline: false, url: '', visible: true, wrap_on: mobile}
     type: Link
   - event_bindings: {click: logout_button_click}
     layout_properties: {grid_position: 'ASDYYZ,SAIRCP'}
@@ -102,7 +102,7 @@ components:
   - event_bindings: {}
     layout_properties: {grid_position: 'NMZJYT,IVZQMC'}
     name: version_label
-    properties: {align: center, background: '', bold: false, border: '', font: '', font_size: 10, foreground: '', icon: '', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: 'Version 0.9.35, last updated 1/1/2024', tooltip: '', underline: false, visible: true}
+    properties: {align: center, background: '', bold: false, border: '', font: '', font_size: 10, foreground: '', icon: '', icon_align: left, italic: false, role: null, spacing_above: small, spacing_below: small, text: 'Version 0.9.37, last updated 12/31/2026', tooltip: '', underline: false, visible: true}
     type: Label
   - components:
     - event_bindings: {click: autotest_butten_click}

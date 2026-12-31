@@ -33,6 +33,12 @@ def update_my_external(value):
   server.call_s('update_my_external', value)
 
   
+def jitsi_room_url(room_code, domain="8x8.vc"):
+  # https://jitsi.github.io/handbook/docs/user-guide/user-guide-advanced
+  base = f"https://{domain}/vpaas-magic-cookie-848c456481fc4755aeb61d02b9d9dab2/"
+  return base + room_code + "#config.prejoinPageEnabled=false"
+
+
 class PendingState(h.AttributeToKey):
   def __init__(self, status, request_id=None, jitsi_code="", duration=None, my_slider_value=None, jitsi_domain="8x8.vc", my_how_empathy=""):
     self.status = status
@@ -50,9 +56,7 @@ class PendingState(h.AttributeToKey):
   @property 
   def jitsi_url(self):
     """Initialize or destroy embedded Jitsi Meet instance"""
-    # https://jitsi.github.io/handbook/docs/user-guide/user-guide-advanced
-    base = f"https://{self.jitsi_domain}/vpaas-magic-cookie-848c456481fc4755aeb61d02b9d9dab2/"
-    return base + self.jitsi_code + "#config.prejoinPageEnabled=false"    
+    return jitsi_room_url(self.jitsi_code, self.jitsi_domain)
  
   @property
   def slider_status(self):
