@@ -6,6 +6,7 @@ from . import accounts
 from . import server_misc as sm
 from . import exchange_interactor as ei
 from . import request_interactor as ri
+from .exceptions import InvalidRequestError
 from .requests import Requests, prop_to_requests
 from .server_misc import authenticated_callable
 from anvil_extras.server_utils import timed
@@ -56,16 +57,11 @@ def _init_user_status(user):
     timer.check("prune_no_show_exchanges")
     status = user['status']
     if status == "pinged":
-      ei.commence_user_exchange(user)
+      ei.confirm_ready(user)
     # if partial_state['status'] == 'pinging' and partial_state['seconds_left'] <= 0:
     #   _cancel_other(user)
     if status == "requesting":
-      request_record = ri.now_request(user, record=True)
-      if request_record.entity.is_expired(sm.now()):
-        request_record.cancel()
-        user.update()
-      else:
-        ri.confirm_wait(request_record)
+      ri.prune_or_confirm_now_request(user)
 
 
 @tables.in_transaction(relaxed=True)
@@ -135,16 +131,25 @@ def _get_upcomings(user):
 
 
 @authenticated_callable
-def accept_proposal(request_id, user_id=""):
-  """Add user_accepting
+def accept_proposal(request_id, user_id="", users_accepting=(), port_prop=None):
+  """Accept a request, along with those of `users_accepting` (ids of any others who have already accepted it)
   
-  Side effect: update proptime table with acceptance, if available
+  `port_prop`: if there would be room for someone else, a Proposal specifying who may join
+  Side effects: Add request; match if appropriate; notify
   """
   print(f"accept_proposal, {request_id}, {user_id}")
   user = sm.get_acting_user(user_id)
-  ri.accept_pair_request(user, request_id=request_id)
+  eligibility = {
+    key: getattr(port_prop, key)
+    for key in ['eligible_all', 'eligible', 'eligible_users', 'eligible_groups', 'eligible_starred']
+  } if port_prop else None
+  notice = ""
+  try:
+    ri.accept_request(user, request_id, users_accepting, eligibility)
+  except InvalidRequestError as err:
+    notice = err.args[0]
   propagate_update_needed(user)
-  return _get_state(user)
+  return {**_get_state(user), 'notice': notice}
 
 
 @authenticated_callable
@@ -202,7 +207,7 @@ def ping_cancel(user_id=""):
   """Cancel now request (including accept)"""
   print(f"ping_cancel, {user_id}")
   user = sm.get_acting_user(user_id)
-  ei.ping_cancel(user)
+  ei.leave_current_exchange(user)
   propagate_update_needed()
   return _get_state(user)
 
@@ -210,11 +215,11 @@ def ping_cancel(user_id=""):
 @authenticated_callable
 def match_commence(request_id=None, user_id=""):
   """
-  Upon first commence of 'now', copy row over and delete 'matching' row.
+  Confirm that pinged user is ready, starting the chat if everyone else is.
   Should not cause error if already commenced
   """
   print(f"match_commence, {request_id}, {user_id}")
   user = sm.get_acting_user(user_id)
-  ei.commence_user_exchange_in_transaction(user)
+  ei.confirm_ready_in_transaction(user)
   propagate_update_needed(user)
   return _get_state(user)

@@ -58,7 +58,7 @@ class MenuForm(MenuFormTemplate):
     """Update form according to current state variables"""
     if state['status'] in ["pinging"]:
       self.go_wait(state)
-    elif state['status'] in ["matched", "requesting", "pinged"]:   
+    elif state['status'] in p.MATCH_FORM_STATUSES:   
       self.go_match(state)
     else:
       if state['status'] not in [None]:

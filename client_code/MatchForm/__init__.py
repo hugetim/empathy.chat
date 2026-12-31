@@ -26,6 +26,7 @@ class MatchForm(MatchFormTemplate):
     self._update_doorbell_link()
     self.init_subscriptions()
     self._initialized_sounds = set()
+    self._prev_status = None
 
   def form_show(self, **event_args):
     """This method is called when the HTML panel is shown on the screen"""
@@ -42,6 +43,7 @@ class MatchForm(MatchFormTemplate):
     self.init_jitsi()
     self.init_slider_panel()
     self.base_status_reset() # to initialize some visible things before update server call delay
+    self._prev_status = self.item.status
     self.item.update()
   
   def init_jitsi(self):
@@ -103,6 +105,7 @@ class MatchForm(MatchFormTemplate):
     self.slider_button_click()
 
   def update_slider_panel(self, dispatch=None):
+    self.slider_panel.item['them'] = self.item.them
     if self.item.slider_status == "received":
       self.slider_panel.receive_them(self.item.them)
     else:
@@ -115,11 +118,13 @@ class MatchForm(MatchFormTemplate):
     glob.publisher.subscribe("match.external", self, self.update_other_external)
     glob.publisher.subscribe("match.complete", self, self.update_other_complete)
     glob.publisher.subscribe("match.update_how", self, self.update_how_empathy_items)
+    glob.publisher.subscribe("match.waiting_note", self, self.update_waiting_note)
   
   def base_status_reset(self):
     if not self.item.status:
       return ui.init_load()
-    self.status_label.visible = self.item.status == "requesting"
+    self.status_label.visible = self.item.status in ["requesting", "waiting"]
+    self.update_waiting_note()
     self._update_doorbell_visible()
     matched = self.item.status == "matched"
     self.message_textbox.enabled = matched
@@ -128,6 +133,9 @@ class MatchForm(MatchFormTemplate):
     )
     self.complete_button.text = "End Chat" if matched else "Cancel"
     self.complete_button.visible = True
+
+  def update_waiting_note(self, dispatch=None):
+    self.status_label.text = self.item.waiting_note or "Waiting for someone else to join..."
 
   def update_how_empathy_items(self, dispatch=None):
     how_empathy_items = self.item.how_empathy_items
@@ -140,12 +148,24 @@ class MatchForm(MatchFormTemplate):
           self.info_button_click()
   
   def update_status(self, dispatch=None):
+    prev_status, self._prev_status = self._prev_status, self.item.status
+    if not self.item.status:
+      self.notify_ended(prev_status)
     self.base_status_reset()
+    if self.item.status == "requesting" and prev_status in ["waiting", "matched"]:
+      Notification("Someone is no longer available, so you are back to waiting for someone else to join.", timeout=None, style="warning").show()
     if self.item.status == "matched":
       #ec.update_my_external(not bool(self.jitsi_embed))
       self.reset_jitsi()
     if self.item.status == "pinged":
       self.pinged()
+
+  def notify_ended(self, prev_status):
+    if prev_status == "requesting":
+      message = "Your request for an empathy chat now is no longer active."
+    else:
+      message = "This empathy chat has ended because there are no longer enough people in it."
+    Notification(message, timeout=None, style="warning").show()
 
   def pinged(self):
     with h.PausedTimer(self.timer_2):

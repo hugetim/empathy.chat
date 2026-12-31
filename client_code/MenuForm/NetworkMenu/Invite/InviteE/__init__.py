@@ -20,7 +20,7 @@ class InviteE(InviteETemplate):
     top_form = get_open_form()
     top_form.reset_status(state)
     self.parent.raise_event("x-close-alert", value=True) 
-    if state['status'] not in ["pinging", "matched"]:
+    if state['status'] not in ["pinging", "matched", "waiting"]:
       top_form.content.propose(link_key=self.item['link_key'])
     else:
       alert("Unable to propose exchange just now. Please try again later.")

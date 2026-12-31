@@ -1,7 +1,7 @@
 import anvil.tables as tables
 import anvil.tables.query as q
 from anvil.tables import app_tables
-from .requests import Request, ExchangeFormat, ExchangeProspect
+from .requests import Request, ExchangeFormat
 from . import server_misc as sm
 from . import groups
 from . import invite_gateway as ig
@@ -99,6 +99,11 @@ class RequestRecord(sm.SimpleRecord):
         _row['current'] = False
     self.entity.current = False
 
+  def close(self):
+    """Stop matching this request, because its user already has an exchange"""
+    self._row['current'] = False
+    self.entity.current = False
+
   def update_expire_dt(self, expire_dt):
     self._row['expire_dt'] = expire_dt
   
@@ -124,32 +129,6 @@ class RequestRecord(sm.SimpleRecord):
       spec['eligible_groups'] = [get_group_row_by_id(port_group.group_id)
                                  for port_group in self.entity.eligible_groups]
     return spec
-
-
-def _row_to_ep(ep_row):
-  requests = [_row_to_request(rr) for rr in ep_row['requests']]
-  return ExchangeProspect(requests, ep_row['distances'], ep_row.get_id())
-
-
-def _ep_to_fields(ep):
-  sm.my_assert(all([r.request_id for r in ep.requests]), "Requests already saved")
-  return dict(
-    requests=[get_request_row_by_id(r.request_id) for r in ep.requests],
-    distances=ep.distances,
-    create_dt=ep.create_dt,
-  )
-  
-
-class ExchangeProspectRecord(sm.SimpleRecord):
-  _table_name = 'exchange_prospects'
-
-  @staticmethod
-  def _row_to_entity(row):
-    return _row_to_ep(row)
-
-  @staticmethod
-  def _entity_to_fields(entity):
-    return _ep_to_fields(entity)
 
 
 def eligibility_spec(request, user=None):
@@ -191,20 +170,8 @@ def get_invite_row_by_id(invite_id):
   return app_tables.invites.get_by_id(invite_id)
 
 
-_request_row_dict = {}
-
-
-def cache_request_record_rows(request_records):
-  for rr in request_records:
-    if rr.record_id:
-      _request_row_dict[rr.record_id] = rr._row
-
-
 def get_request_row_by_id(request_id):
-  if request_id in _request_row_dict:
-    return _request_row_dict[request_id]
-  else:
-    return app_tables.requests.get_by_id(request_id, requests_fetch)
+  return app_tables.requests.get_by_id(request_id, requests_fetch)
 
 
 basic_requests_fields = ['or_group_id', 'pref_order', 'current', 'exchange_format', 'start_dt', 'expire_dt',
@@ -239,31 +206,10 @@ def requests_by_or_group(or_group_ids, records=False):
     yield RequestRecord.from_row(request_row) if records else _row_to_request(request_row)
 
 
-def _all_exchange_prospect_rows():
- return app_tables.exchange_prospects.search(q.fetch_only('distances', requests=q.fetch_only()))
-
-
-def request_records_prospects(request_records, records=False):
-  if not request_records:
-    return []
-  request_row_set = {rr._row for rr in request_records}
-  for ep_row in _all_exchange_prospect_rows():
-    if request_row_set.issuperset(set(ep_row['requests'])):
-      if records:
-        yield ExchangeProspectRecord.from_row(ep_row)
-      else:
-        r_ids = [r.get_id() for r in ep_row['requests']]
-        requests = [rr.entity for rr in request_records if rr.record_id in r_ids]
-        yield ExchangeProspect(requests, ep_row['distances'], ep_row.get_id())
-
-
-def clear_eprs_for_rrs(request_records):
-  if not request_records:
-    return
-  request_row_set = {rr._row for rr in request_records}
-  for ep_row in _all_exchange_prospect_rows():
-    if request_row_set.intersection(set(ep_row['requests'])):
-      ep_row.delete()
+def acceptances_of(user, records=False):
+  """Yield current requests made by accepting a request of `user`"""
+  for request_row in app_tables.requests.search(requests_fetch, with_users=[user], current=True):
+    yield RequestRecord.from_row(request_row) if records else _row_to_request(request_row)
 
 
 def user_and_partially_matching_requests(user, partial_request_dicts, now, records=False):

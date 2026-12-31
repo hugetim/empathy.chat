@@ -2,6 +2,7 @@ from ._anvil_designer import DashFormTemplate
 from anvil import *
 import anvil.server
 from .CreateForm import CreateForm
+from .CreateForm.Eligibility import Eligibility
 from ..UserMenu.Profile.NameEdit import NameEdit
 from ... import portable as t
 from ... import helper as h
@@ -102,6 +103,8 @@ class DashForm(DashFormTemplate):
       self.status_label.visible = False
   
   def update_status(self, state):
+    if state.get('notice'):
+      Notification(state['notice'], timeout=None, style="warning").show()
     self.item['status'] = state['status']
     if self.item['status'] in [None]:
       self.item['proposals'] = state['proposals']
@@ -165,6 +168,24 @@ class DashForm(DashFormTemplate):
     if prop_id is None:
       Notification("Matching you with another user ready to start an empathy chat now...",timeout=5).show()
     self.update_status(state)
+
+  def accept_proposal(self, prop, prop_time):
+    """Accept request, first asking who else may join if there would still be room for someone"""
+    port_prop = None
+    if len(prop_time.users_accepting) + 2 < prop.max_size:
+      port_prop = t.Proposal(eligible_all=True, eligible=0, eligible_users=[], eligible_groups=[], eligible_starred=False)
+      eligibility_form = Eligibility(item=port_prop.create_form_item())
+      content = LinearPanel()
+      content.add_component(Label(text="There's room for one more person. Who else may join?", bold=True))
+      content.add_component(eligibility_form)
+      if not alert(content=content, title="Accept Empathy Chat Request", large=True, dismissible=False,
+                   buttons=[("ACCEPT", True, "success"), ("CANCEL", False)]):
+        return
+      for key in Eligibility.export_item_keys:
+        setattr(port_prop, key, eligibility_form.item[key])
+    self.update_status(anvil.server.call(
+      'accept_proposal', prop_time.time_id, users_accepting=prop_time.users_accepting, port_prop=port_prop,
+    ))
 
   def edit_proposal(self, prop_id):
     """This method is called when the button is clicked"""

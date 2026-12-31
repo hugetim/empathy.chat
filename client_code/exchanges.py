@@ -38,6 +38,8 @@ class Exchange:
         dict(participant_id=None,
              user_id=r.user,
              request_id=r.request_id,
+             min_size=r.min_size,
+             max_size=r.max_size,
              entered_dt=entered_dt,
              appearances=[],
              late_notified=None,
@@ -55,6 +57,24 @@ class Exchange:
   @property
   def size(self):
     return len(self.participants)
+
+  @property
+  def min_size(self):
+    return max(p['min_size'] for p in self.participants)
+
+  @property
+  def max_size(self):
+    return min(p['max_size'] for p in self.participants)
+
+  @property
+  def has_started(self):
+    """Whether there have been enough people in the room at once"""
+    return len([p for p in self.participants if p['entered_dt']]) >= self.min_size
+
+  @property
+  def must_gather_first(self):
+    """Whether people should wait to enter the room until there are enough of them (as opposed to waiting in the room)"""
+    return self.min_size >= 3
 
   @property
   def already_commenced(self):
@@ -105,6 +125,11 @@ class Exchange:
     else:
       return []
   
+  @property
+  def user_ids_with_status(self):
+    """Users whose status currently reflects this exchange"""
+    return [p['user_id'] for p in self.participants if (p['entered_dt'] or self.start_now) and not p['complete_dt']]
+
   def user_ids_to_late_notify(self, now):
     past_start_time = self.start_dt < now
     if self.start_now or not past_start_time:
@@ -116,14 +141,3 @@ class Exchange:
     return results
 
   
-# class Participant:
-#   def __init__(self, user_id, present, complete, slider_value, late_notified, external):
-#     self.user_id = user_id
-#     self.present = present
-#     self.complete = complete
-#     self.slider_value = slider_value
-#     self.late_notified = late_notified
-#     self.external = external
-
-#   def __repr__(self):
-#     return f"Participant({user_id}, {present}, {complete}, {slider_value}, {late_notified}, {external})"

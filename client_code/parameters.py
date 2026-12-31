@@ -14,6 +14,7 @@ URL = "https://e6hfysk4hhri7btc.anvil.app/VRLRQKFZAS4J7LXXZPU2FWPI" if DEBUG_MOD
 SELECTED_TAB_COLOR = "theme:White"
 NONSELECTED_TAB_COLOR = "theme:Gray 200"
 START_EARLY_MINUTES = 5
+MATCH_FORM_STATUSES = ["matched", "requesting", "pinged", "waiting"]
 MIN_RELATIONSHIP_LENGTH = 3
 MISTAKEN_INVITER_GUESS_ERROR = (
   "Unfortunately, the inviter did not accurately provide the last 4 digits of your phone number."

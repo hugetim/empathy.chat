@@ -6,7 +6,7 @@ import datetime
 from .... import portable as t
 from .... import helper as h
 from ....parameters import WAIT_SECONDS, BUFFER_SECONDS
-from ....Name import Name
+from ....Name import name_component
 from .... import glob
 
 
@@ -21,6 +21,17 @@ def own_label(prop, item):
   return label
 
     
+def plain_label(text):
+  return Label(text=text, spacing_above="none", spacing_below="none")
+
+
+def size_desc(prop, time):
+  """Describe a request that isn't just for a pair, e.g., '(triad: 1 more needed)'"""
+  n_needed = prop.min_size - 1 - len(time.users_accepting)
+  size_text = {(3, 3): "triad", (2, 3): "pair or triad"}.get((prop.min_size, prop.max_size), f"{prop.min_size} to {prop.max_size} people")
+  return f"({size_text}: {n_needed} more needed)" if n_needed > 0 else f"({size_text}: room for 1 more)"
+
+
 def unique_row_desc(prop_times, item):
   letter = "abcdefghijklmnopqrstuvwxyz".upper()
   if len(prop_times) > 1:
@@ -45,7 +56,7 @@ class ProposalRowTemplate(ProposalRowTemplateTemplate):
     self.update()
 
   def init(self):    
-    prop = self.item.pop('prop')
+    prop = self.item['prop']
     self.item.update({'prop_id': prop.prop_id,
                       'own': prop.own,
                       'note': prop.note,
@@ -65,18 +76,23 @@ class ProposalRowTemplate(ProposalRowTemplateTemplate):
     self.note_1.text = self.item['note']
 
   def init_users_flow_panel(self, prop, time):
+    names = self.item.get('user_names', {})
     if self.item['own']:
       self.users_flow_panel.add_component(own_label(prop, self.item))
       self.background = "theme:Light Yellow"
     else:
-      self.users_flow_panel.add_component(Name(item=glob.users[prop.user]))
-    for u_id in time.users_accepting:
-      port_user = glob.users[u_id]
-      if port_user.distance == 0:
-        self.users_flow_panel.add_component(Label(text="me,", spacing_above="none", spacing_below="none"), index=0)
-        self.item['me_accepting'] = True
-      else:
-        self.users_flow_panel.add_component(Name(item=port_user))
+      self.users_flow_panel.add_component(name_component(prop.user, names))
+    self.item['me_accepting'] = glob.logged_in_user_id in time.users_accepting
+    others_accepting = [u_id for u_id in time.users_accepting if u_id != glob.logged_in_user_id]
+    if self.item['me_accepting']:
+      self.users_flow_panel.add_component(plain_label("me,"), index=0)
+      self.background = "theme:Light Yellow"
+    if self.item['own'] and others_accepting:
+      self.users_flow_panel.add_component(plain_label("accepted by:"))
+    for u_id in others_accepting:
+      self.users_flow_panel.add_component(name_component(u_id, names))
+    if prop.max_size > 2:
+      self.users_flow_panel.add_component(plain_label(size_desc(prop, time)))
     
   def update_expire_seconds(self, time_left):
     self.item['expires_in'] = h.seconds_to_words(time_left.total_seconds())
@@ -126,17 +142,18 @@ class ProposalRowTemplate(ProposalRowTemplateTemplate):
       else:
         self.timer_1.interval = 0
         self.update_expire_if_longer(time_left)
-    self.accept_button.visible = not self.item['own'] and not self.item.get('me_accepting')
+    self.accept_button.visible = not self.item['own'] and not self.item['me_accepting']
     self.edit_button.visible = self.item['own']
-    self.cancel_button.visible = self.item['own']
+    self.cancel_button.visible = self.item['own'] or self.item['me_accepting']
+    if self.item['me_accepting']:
+      self.cancel_button.tooltip = "Withdraw my acceptance"
 
   def update_dash(self, state):
     self.top_form.content.update_status(state)
       
   def accept_button_click(self, **event_args):
     """This method is called when the button is clicked"""
-    self.update_dash(anvil.server.call('accept_proposal', 
-                                       self.item['prop_time'].time_id))
+    self.top_form.content.accept_proposal(self.item['prop'], self.item['prop_time'])
 
   def cancel_button_click(self, **event_args):
     """This method is called when the button is clicked"""

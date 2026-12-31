@@ -128,8 +128,8 @@ class CreateForm(CreateFormTemplate):
     self.refresh_data_bindings()
     
   def update(self):
-    self.update_times()
     self.update_size()
+    self.update_times()
     
   def update_size(self):
     new_items = [
@@ -148,7 +148,7 @@ class CreateForm(CreateFormTemplate):
     if sender:
       self.item['start_now'] = bool(int(sender.get_group_value()))
     self.update_state()
-    self.update_times()
+    self.update()
 
   def drop_down_cancel_change(self, **event_args):
     """This method is called when an item is selected"""

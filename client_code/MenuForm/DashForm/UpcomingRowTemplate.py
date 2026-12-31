@@ -6,7 +6,7 @@ import datetime
 from ... import helper as h
 from ... import parameters as p
 from ...portable import DURATION_TEXT, User
-from ...Name import Name
+from ...Name import Name, name_component
 from ... import exchange_controller as ec
 from ... import glob
 
@@ -22,8 +22,10 @@ class UpcomingRowTemplate(UpcomingRowTemplateTemplate):
   def init(self):
     other_user_ids = self.item.pop('other_user_ids')
     for u_id in other_user_ids:
-      port_u = glob.users[u_id]
-      self.users_flow_panel.add_component(Name(item=User(user_id=u_id, name=port_u.name)))
+      port_u = glob.users.get(u_id)
+      self.users_flow_panel.add_component(
+        Name(item=User(user_id=u_id, name=port_u.name)) if port_u else name_component(u_id, self.item['user_names'])
+      )
     self.item['duration'] = DURATION_TEXT[self.item.pop('duration_minutes')]
     self.start_dt = self.item.pop('start_date')
     self.item['start_time'] = h.day_time_str(h.as_local_tz(self.start_dt))

@@ -383,9 +383,10 @@ class Proposal():
     return "; ".join(items) if items else "(no one)"
    
   def get_check_items(self):
+    from . import glob
     items = []
-    if self.own:
-      for time in self.times:
+    for time in self.times:
+      if self.own or glob.logged_in_user_id in time.users_accepting:
         items.append(time.get_check_item())
     return items
 

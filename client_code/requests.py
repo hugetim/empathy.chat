@@ -6,7 +6,6 @@ from . import helper as h
 from . import parameters as p
 from datetime import datetime, timedelta
 import uuid
-from collections import namedtuple
 
 
 @anvil.server.portable_class 
@@ -50,24 +49,37 @@ class Request:
     self.current = current
 
   @staticmethod
-  def to_accept_pair_request(user_id, accepted_request):
+  def to_accept(user_id, accepted, eligibility=None):
+    """Return user's request to join those in `accepted` (an ExchangeProspect), on the same terms
+
+    `eligibility`: who else may join (if there would still be room), as a dict of eligible_* arguments
+    """
     now = h.now()
-    or_group_id = str(uuid.uuid4())
+    fills_last_place = len(accepted) + 1 >= accepted.max_size
+    if fills_last_place and accepted.max_size == 2:
+      eligibility = dict(eligible_users=list(accepted.users))
+    elif fills_last_place or not eligibility:
+      eligibility = dict(eligible_all=True) # leave it to those accepted to choose any replacement
     return Request(
-      or_group_id=or_group_id,
+      or_group_id=str(uuid.uuid4()),
       user=user_id,
-      start_dt=now if accepted_request.start_now else accepted_request.start_dt,
-      expire_dt=now + timedelta(seconds=p.WAIT_SECONDS) if accepted_request.start_now else accepted_request.expire_dt,
-      exchange_format=accepted_request.exchange_format,
+      start_dt=now if accepted.start_now else accepted.start_dt,
+      expire_dt=now + timedelta(seconds=p.WAIT_SECONDS) if accepted.start_now else accepted.expire_dt,
+      exchange_format=accepted.exchange_format,
       create_dt=now,
       edit_dt=now,
-      min_size=accepted_request.min_size,
-      max_size=accepted_request.max_size,
-      with_users=[accepted_request.user],
-      eligible_users=[accepted_request.user],
+      min_size=accepted.min_size,
+      max_size=accepted.max_size,
+      with_users=accepted.users,
       pref_order=0,
-      current=True
+      current=True,
+      **eligibility,
     )
+
+  @property
+  def is_acceptance(self):
+    """Whether this was made by accepting others' requests (rather than being a request of the user's own)"""
+    return bool(self.with_users)
   
   @property
   def elig_with_dict(self):
@@ -114,22 +126,11 @@ class Request:
         return True
     return False
 
-  def get_prospects(self, other_exchange_prospects, distances=None, temp=False):
-    out = []
-    for other in other_exchange_prospects:
-      if (self.exchange_format == other.exchange_format
-          and self.min_size <= other.max_size
-          and self.max_size >= other.min_size
-          and not other.is_full
-          and (self.start_dt == other.start_dt or (self.start_now and other.start_now))
-         ):
-        _possible_ep = ExchangeProspect(other.requests + (self,), distances, temp=temp) # assumes other.distances already includes self.user
-        if _possible_ep.is_possible_to_satisfy_all_with_users:
-          out.append(_possible_ep)
-    return out
-
-  def has_room_for(self, other_user):
-    return 1 + len(self.with_users) + (0 if other_user in self.with_users else 1) <= self.max_size
+  def has_same_slot(self, other):
+    return (
+      self.exchange_format == other.exchange_format
+      and (self.start_dt == other.start_dt or (self.start_now and other.start_now))
+    )
 
 
 @anvil.server.portable_class 
@@ -211,22 +212,17 @@ class Requests:
 
 @anvil.server.portable_class 
 class ExchangeProspect:
-  def __init__(self, requests, distances=None, prospect_id=None, temp=False):
-    if not requests or len(requests) < 1 or not isinstance(next(iter(requests)), Request):
-      raise ValueError("Input 'requests' must contain at least one Request")
+  """Requests (from different users) which could together make an exchange"""
+  def __init__(self, requests):
     self.requests = tuple(requests)
-    if distances is None and not temp:
-      h.my_assert(len(self.requests) == 1, "only new ExchangeProspect should be missing distances")
-      distances = {self.requests[0].user: {}}
-    self.distances = distances
-    self.prospect_id = prospect_id
-    self._min_size = None
+    if not self.requests or not all(isinstance(r, Request) for r in self.requests):
+      raise ValueError("Input 'requests' must contain at least one Request")
 
   def __eq__(self, other):
     return isinstance(other, ExchangeProspect) and set(self.requests) == set(other.requests)
   
   def __repr__(self):
-    return f"ExchangeProspect(requests=({', '.join(repr(r) for r in self.requests)}), distances={self.distances}, prospect_id={self.prospect_id})"
+    return f"ExchangeProspect(requests=({', '.join(repr(r) for r in self.requests)}))"
 
   def __str__(self):
     return f"{{{', '.join(str(r) for r in self.requests)}}}"
@@ -244,33 +240,17 @@ class ExchangeProspect:
     return Requests([r for r in self if r.user != user_id])
   
   @property
-  def is_possible_to_satisfy_all_with_users(self):
-    users_set = set(self.users)
-    with_users_missing = {u for r in self for u in (set(r.with_users) - users_set)}
-    return len(self) + len(with_users_missing) <= self.max_size
+  def missing_users(self):
+    """Those someone has accepted who aren't in this group"""
+    return {u for r in self for u in r.with_users} - set(self.users)
 
-  def has_room_for(self, other_user):
-    hypothetical_users_set = set(self.users)
-    hypothetical_users_set.add(other_user)
-    with_users_missing = {u for r in self for u in (set(r.with_users) - hypothetical_users_set)}
-    return len(hypothetical_users_set) + len(with_users_missing) <= self.max_size
-  
   @property
   def is_with_users_satisfied(self):
-    users = self.users
-    for r in self:
-      if not set(r.with_users).issubset(users):
-        return False
-    return True
+    return not self.missing_users
   
   @property
   def min_size(self):
-    return self._min_size if self._min_size else max([r.min_size for r in self.requests])
-
-  @min_size.setter
-  def min_size(self, value):
-    if value > self.min_size:
-      self._min_size = value
+    return max([r.min_size for r in self.requests])
 
   @property
   def max_size(self):
@@ -331,58 +311,6 @@ def have_conflicts(requests):
       if r.has_conflict(remaining_non_or_requests):
         return True
   return False
-
-
-def potential_matches(new_requests, other_user_requests, temp=True):
-  other_exchange_prospects = all_exchange_prospects(other_user_requests, temp)
-  exchange_prospects = []
-  for new_request in new_requests:
-    exchange_prospects.extend(new_request.get_prospects(other_exchange_prospects, temp=temp))
-  return exchange_prospects #[set(ep) for ep in exchange_prospects]
-
-
-def all_exchange_prospects(requests, temp=True):
-  return _gather_exchange_prospects(requests, temp=temp)
-                            
-                          
-def _gather_exchange_prospects(remaining_requests, prospects_so_far=None, temp=True):
-  if prospects_so_far is None: prospects_so_far = []
-  if not remaining_requests:
-    return prospects_so_far
-  this_proposer = remaining_requests[0].user
-  this_proposer_requests = [r for r in remaining_requests if r.user == this_proposer]
-  new_prospects = _combine_requests_w_prospects(this_proposer_requests, prospects_so_far, temp)
-  other_user_requests = [r for r in remaining_requests if r.user != this_proposer]
-  return _gather_exchange_prospects(other_user_requests, prospects_so_far + new_prospects, temp)
-
-
-def _combine_requests_w_prospects(this_proposer_requests, prospects_so_far, temp=True):
-  new_prospects = []
-  for r in this_proposer_requests:
-    new_prospects.extend(r.get_prospects(prospects_so_far, temp=temp) + [ExchangeProspect([r])])
-  return new_prospects
-
-
-def exchange_to_save(new_requests, other_user_requests, temp=True):
-  """If a 'has_enough' exchange exists, return one"""
-  exchange_prospects = potential_matches(new_requests, other_user_requests, temp)
-  has_enough_exchanges = [ep for ep in exchange_prospects if ep.has_enough]
-  if has_enough_exchanges:
-    return selected_exchange(has_enough_exchanges)
-  else:
-    return None
-
-
-def selected_exchange(has_enough_exchanges):
-  min_start_dt = min((ep.start_dt for ep in has_enough_exchanges))
-  earliest_eps = [ep for ep in has_enough_exchanges if ep.start_dt == min_start_dt]
-  if len(earliest_eps) == 1:
-    return earliest_eps[0]
-  max_size = max((len(ep) for ep in earliest_eps))
-  largest_eps = [ep for ep in earliest_eps if len(ep) == max_size]
-  if len(largest_eps) == 1:
-    return largest_eps[0]
-  return min(largest_eps, key=lambda x: x.create_dt)
 
 
 def prop_to_requests(port_prop, with_users=None, create_dt=None, edit_dt=None, current=True, user_id=None):

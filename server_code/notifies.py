@@ -74,34 +74,49 @@ def when_str(start, user):
     return "now"  
 
 
-@sm.background_task_with_reporting
-def pings(user_ids, start, duration):
-  for user_id in user_ids:
-    user = sm.get_other_user(user_id)
-    ping(user, start, duration)
-  
+def notify_essential_bg(user, title, content, from_name=""):
+  anvil.server.launch_background_task('notify_essential', user, title, content, from_name)
+
 
 @sm.background_task_with_reporting
-def ping(user, start, duration):
-  """Notify pinged user (or proposer of fully accepted "later" request)"""
-  print(f"'ping', {start}, {duration}")
-  subject = "empathy.chat - request accepted"
-  content1 = f"Your request for a {duration} minute empathy chat, starting {when_str(start, user)}, has been accepted."
-  content2 = f"Go to {p.URL} for the empathy chat."
+def notify_essential(user, title, content, from_name=""):
+  """Notify user by whichever means they chose for essential notifications (if any)"""
+  subject = f"empathy.chat - {title}"
   if user['phone'] and user['notif_settings'].get('essential') == 'sms':
-    send_sms(sm.phone(user), f"{subject}: {content1} {content2}")
+    send_sms(sm.phone(user), f"{subject}: {content}")
   elif user['notif_settings'].get('essential'):  # includes case of 'sms' and not user['phone']
     email_send(
       to_user=user,
+      from_name=_from_name_for_email(from_name),
       subject=subject,
       text=f'''Dear {_addressee_name(user)},
 
-{content1}
+{content}
+''')
 
-{content2}
-'''
-    )
-  #p.s. You are receiving this email because you checked the box: "Notify me by email when a match is found." To stop receiving these emails, ensure this option is unchecked when requesting empathy.
+
+@sm.background_task_with_reporting
+def pings(user_ids, start, duration, added_user=None):
+  for user_id in user_ids:
+    user = sm.get_other_user(user_id)
+    ping(user, start, duration, added_user)
+  
+
+@sm.background_task_with_reporting
+def ping(user, start, duration, added_user=None):
+  """Notify pinged user (or proposer of fully accepted "later" request)
+
+  `added_user`: the person who has joined an exchange that was already scheduled, if any
+  """
+  print(f"'ping', {start}, {duration}")
+  if added_user:
+    title = "someone has joined your upcoming chat"
+    content = (f"{_other_name(sm.name(added_user, to_user=user))} has joined your {duration} minute empathy chat, "
+               f"starting {when_str(start, user)}.")
+  else:
+    title = "request accepted"
+    content = f"Your request for a {duration} minute empathy chat, starting {when_str(start, user)}, has been accepted."
+  notify_essential(user, title, f"{content}\n\nGo to {p.URL} for the empathy chat.")
 
 
 def notify_match_cancel_bg(user, start, canceler_name=""):
@@ -112,19 +127,11 @@ def notify_match_cancel_bg(user, start, canceler_name=""):
 def notify_match_cancel(user, start, canceler_name=""):
   """Notify cancelled-on user"""
   print(f"'notify_match_cancel', {start}, {canceler_name}")
-  subject = "empathy.chat - upcoming match cancelled"
-  content = f"{_other_name(canceler_name)} has cancelled your empathy chat, previously scheduled to start {when_str(start, user)}."
-  if user['phone'] and user['notif_settings'].get('essential') == 'sms':
-    send_sms(sm.phone(user), f"{subject}: {content}")
-  elif user['notif_settings'].get('essential'):  # includes case of 'sms' and not user['phone']
-    email_send(
-      to_user=user,
-      from_name=_from_name_for_email(canceler_name),
-      subject=subject,
-      text=f'''Dear {_addressee_name(user)},
-
-{content}
-''')
+  notify_essential(
+    user, "upcoming match cancelled",
+    f"{_other_name(canceler_name)} has cancelled your empathy chat, previously scheduled to start {when_str(start, user)}.",
+    from_name=canceler_name,
+  )
 
 
 @sm.background_task_with_reporting
@@ -136,24 +143,11 @@ def late_notify(late_users, start, waiting_users):
 def notify_late_for_chat(user, start, waiting_users=[]):
   """Notify late user"""
   print(f"'notify_late_for_chat', {start}")
-  subject = "empathy.chat - late for scheduled chat"
   verb = "is" if len(waiting_users) == 1 else "are"
   participant_names = _names(waiting_users, to_user=user)
-  content1 = f"{participant_names} {verb} waiting for you to begin an empathy chat that was scheduled to start {when_str(start, user)}."
-  content2 = f"Please login to {p.URL} now."
-  if user['phone'] and user['notif_settings'].get('essential') == 'sms':
-    send_sms(sm.phone(user), f"{subject}: {content1} {content2}")
-  elif user['notif_settings'].get('essential'):  # includes case of 'sms' and not user['phone']
-    email_send(
-      to_user=user,
-      from_name=_from_name_for_email(participant_names),
-      subject=subject,
-      text=f'''Dear {_addressee_name(user)},
-
-{content1}
-
-{content2}
-''')
+  content = (f"{participant_names} {verb} waiting for you to begin an empathy chat that was scheduled to start {when_str(start, user)}."
+             f"\n\nPlease login to {p.URL} now.")
+  notify_essential(user, "late for scheduled chat", content, from_name=participant_names)
 
 
 def notify_requests_cancel(user, requester, title):

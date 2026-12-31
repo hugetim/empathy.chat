@@ -1,89 +1,11 @@
 import anvil.tables as tables
 import anvil.tables.query as q
 from anvil.tables import app_tables
-from .exceptions import RowMissingError
 from .exchanges import Exchange
 from .requests import ExchangeFormat
 from . import server_misc as sm
 from .request_gateway import get_exchange_format_row, RequestRecord, get_user_row_by_id, get_request_row_by_id, row_to_exchange_format
 
-
-# def _current_exchange_i(user, to_join):
-#   """Return earliest if multiple current"""
-#   import datetime
-#   from .server_misc import now
-#   this_match, i = None, None
-#   now_plus = now() + datetime.timedelta(minutes=p.START_EARLY_MINUTES)
-#   current_matches = app_tables.matches.search(tables.order_by('match_commence', ascending=True), users=[user], complete=[0],
-#                                               match_commence=q.less_than_or_equal_to(now_plus))
-#   for row in current_matches:
-#     temp_i = row['users'].index(user)
-#     # Note: 0 used for 'complete' field b/c False not allowed in SimpleObjects
-#     if (to_join or row['present'][temp_i] == 1) and row['complete'][temp_i] == 0:
-#       this_match = row
-#       i = temp_i
-#       break
-#   return this_match, i
-
-
-# def _get_participant(match_dict, i):
-#   keys = ['present', 'complete', 'late_notified', 'external']
-#   participant = {k: match_dict[k][i] for k in keys}
-#   participant['user_id'] = match_dict['users'][i].get_id()
-#   participant['slider_value'] = match_dict['slider_values'][i]
-#   return participant
-# #   return Participant(user_id=match_row['users'][i].get_id(), 
-# #                      **{k: match_row[k][i] for k in keys})
-
-
-# def get_exchange(user_id, to_join=False):
-#   from .server_misc import get_acting_user
-#   user = get_acting_user(user_id)
-#   return get_user_exchange(user, to_join)
-
-# def get_user_exchange(user, to_join=False):
-#   this_match, i = _current_exchange_i(user, to_join)
-#   if this_match:
-#     match_dict = dict(this_match)
-#     num_participants = len(match_dict['users'])
-# #       participants = [_get_participant(match_dict, i)]
-# #       for j in range(len(match_dict['users'])):
-# #         if j != i:
-# #           participants.append(_get_participant(match_dict, j))
-#     participants = [_get_participant(match_dict, j) for j in range(num_participants)]
-#     return Exchange(exchange_id=this_match.get_id(),
-#                     room_code=match_dict['proposal_time']['jitsi_code'],
-#                     participants=participants,
-#                     start_now=match_dict['proposal_time']['start_now'],
-#                     start_dt=match_dict['match_commence'],
-#                     exchange_format=ExchangeFormat(match_dict['proposal_time']['duration']),
-#                     user_id=user.get_id(),
-#                     my_i=i,
-#                     )
-#   else:
-#     raise RowMissingError("Current empathy chat not found for this user")
-
-# @tables.in_transaction(relaxed=True)
-# def save_exchange(exchange):
-#   """Update participant statuses"""
-#   save_exchange_wo_transaction(exchange)
-
-# def save_exchange_wo_transaction(exchange):
-#   match_row = _match_row(exchange)
-#   keys_to_update = list(exchange.participants[0].keys())
-#   keys_to_update.remove('user_id')
-#   update_dict = {k: [p[k] for p in exchange.participants] for k in keys_to_update}
-#   update_dict['slider_values'] = update_dict.pop('slider_value')
-#   match_row.update(**update_dict)
-
-# def create_exchange(exchange, proptime):
-#   match_row = app_tables.matches.add_row(users=proptime.all_users(),
-#                                           proposal_time=proptime._row,
-#                                           match_commence=exchange.start_dt,
-#                                         )
-#   exchange.exchange_id = match_row.get_id()
-#   save_exchange_wo_transaction(exchange)
-#   return exchange
 
 def add_chat(from_user, message, now, users):
   to_users = set(users) - set([from_user])
@@ -108,15 +30,8 @@ def get_exchange_messages(exchange_record, user):
   return [dict(from_user=chat_row['user'], message=chat_row['message'], time_stamp=chat_row['time_stamp']) for chat_row in chat_rows]
 
 
-# def get_chat_messages(exchange):
-#   match_row = _match_row(exchange)
-#   return app_tables.chat.search(tables.order_by("time_stamp", ascending=True), match=match_row)
-
-# def _match_row(self, exchange):
-#   return app_tables.matches.get_by_id(exchange.exchange_id)
-
 basic_participants_fields = ['entered_dt', 'complete_dt', 'appearances', 'late_notified', 'slider_value', 'video_external']
-participants_fetch = q.fetch_only(*basic_participants_fields, user=q.fetch_only('first_name'), request=q.fetch_only('current'))
+participants_fetch = q.fetch_only(*basic_participants_fields, user=q.fetch_only('first_name'), request=q.fetch_only('current', 'min_size', 'max_size'))
 basic_exchange_fields = ['room_code', 'start_dt', 'current', 'start_now', 'exchange_format']
 exchanges_fetch = q.fetch_only(*basic_exchange_fields,
                                users=q.fetch_only('first_name'),
@@ -140,13 +55,9 @@ def exchanges_starting_prior_to(cutoff_dt, records=False):
     yield ExchangeRecord.from_row(exchange_row) if records else _row_to_exchange(exchange_row)
 
 
-def exchange_record_with_any_request_records(request_records):
-  request_rows = [rr._row for rr in request_records]
-  participant_rows_with = app_tables.participants.search(participants_fetch, request=q.any_of(*request_rows))
-  if len(participant_rows_with) > 0:
-    return ExchangeRecord.from_row(app_tables.exchanges.get(participants=list(participant_rows_with)))
-  else:
-    return None
+def current_exchanges(records=False):
+  for exchange_row in app_tables.exchanges.search(exchanges_fetch, current=True):
+    yield ExchangeRecord.from_row(exchange_row) if records else _row_to_exchange(exchange_row)
 
 
 class ExchangeRecord(sm.SimpleRecord):
@@ -193,21 +104,19 @@ class ExchangeRecord(sm.SimpleRecord):
     else:
       return [get_user_row_by_id(p['user_id']) for p in self.entity.participants]
 
-  def ping_cancel(self, users):
-    if self._row_id:
-      _row = self._row
-    with tables.batch_update:
-      for u in users:
-        u['status'] = None
-      if self._row_id:
-        _row['current'] = False
-    self.entity.current = False
-  
+  @property
+  def request_records(self):
+    return [RequestRecord.from_id(r_id) for r_id in self.entity.request_ids]
+
+  def close_requests(self):
+    """Stop anyone else from joining"""
+    for rr in self.request_records:
+      rr.close()
+
   def commence(self):
+    """Put everyone in the chat"""
+    self.close_requests()
     for participant in self.entity.participants:
-      rr = RequestRecord.from_id(participant['request_id'])
-      rr.entity.current = False
-      rr.save()
       participant['entered_dt'] = sm.now()
     self.save()
     users = self.users
@@ -221,11 +130,12 @@ class ExchangeRecord(sm.SimpleRecord):
   
   def end(self):
     print(f"Ending {self.entity.room_code} exchange")
-    currently_matched_users = [get_user_row_by_id(u_id) for u_id in self.entity.currently_matched_user_ids]
+    users_to_reset = [get_user_row_by_id(u_id) for u_id in self.entity.user_ids_with_status]
+    self.close_requests()
     if self._row_id:
       _row = self._row
     with tables.batch_update:
-      for u in currently_matched_users:
+      for u in users_to_reset:
         u['status'] = None
       if self._row_id:
         _row['current'] = False
@@ -296,7 +206,8 @@ def _row_to_participant(participant_row):
   participant = dict(participant_row)
   participant['participant_id'] = participant_row.get_id()
   participant['user_id'] = participant.pop('user').get_id()
-  participant['request_id'] = participant.pop('request').get_id()
+  request_row = participant.pop('request')
+  participant.update(request_id=request_row.get_id(), min_size=request_row['min_size'], max_size=request_row['max_size'])
   participant['appearances'] = [_row_to_appearance(a)
                                 for a in participant.pop('appearances')]
   return participant
@@ -306,7 +217,8 @@ def _participant_to_fields(participant):
   fields = participant.copy()
   if fields.get('appearances'):
     fields.pop('appearances') # appearances handled separately
-  fields.pop('participant_id', None)
+  for key in ['participant_id', 'min_size', 'max_size']: # sizes belong to the request
+    fields.pop(key, None)
   fields['user'] = get_user_row_by_id(fields.pop('user_id'))
   fields['request'] = get_request_row_by_id(fields.pop('request_id'))
   sm.my_assert(fields['request'] is not None, "Can't save exchange/participant for an unsaved request.")

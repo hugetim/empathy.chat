@@ -4,8 +4,7 @@ from . import helper as h
 
 
 def join_exchange(exchange_id):
-  server.call('join_exchange', exchange_id)
-  return dict(status="matched")
+  return server.call('join_exchange', exchange_id)
 
 
 def get_urls():
@@ -40,7 +39,7 @@ def jitsi_room_url(room_code, domain="8x8.vc"):
 
 
 class PendingState(h.AttributeToKey):
-  def __init__(self, status, request_id=None, jitsi_code="", duration=None, my_slider_value=None, jitsi_domain="8x8.vc", my_how_empathy=""):
+  def __init__(self, status, request_id=None, jitsi_code="", duration=None, my_slider_value=None, jitsi_domain="8x8.vc", my_how_empathy="", waiting_note=""):
     self.status = status
     self.request_id = request_id
     self.jitsi_code = jitsi_code
@@ -48,6 +47,7 @@ class PendingState(h.AttributeToKey):
     self.duration = duration
     self.my_slider_value = my_slider_value
     self.my_how_empathy = ""
+    self.waiting_note = waiting_note # who else is needed, if known
 
   @property
   def default_timer_minutes(self):
@@ -74,7 +74,7 @@ class PendingState(h.AttributeToKey):
 
 
 class ExchangeState(PendingState):
-  channels = ["match.status", "match.slider", "match.messages", "match.external", "match.complete"]
+  channels = ["match.status", "match.slider", "match.messages", "match.external", "match.complete", "match.waiting_note"]
   
   def __init__(self, message_items=None, them=None, **kwargs):
     super().__init__(**kwargs)
@@ -101,7 +101,7 @@ class ExchangeState(PendingState):
       return "submitted" if any_slider_values_missing(self.them) else "received"
   
   def exit(self):
-    if self.status == "matched":
+    if self.status in ["matched", "waiting"]:
       server.call('match_complete')
     elif self.status == "requesting":
       server.call('cancel_now', self.request_id)
@@ -148,6 +148,8 @@ class ExchangeState(PendingState):
     diff_complete_i = _i_of_first_diff(self._theirs['complete'], prev._theirs['complete'])
     if self.status != prev.status:
       glob.publisher.publish("match.status", "new_status")
+    if self.waiting_note != prev.waiting_note:
+      glob.publisher.publish("match.waiting_note", "new_waiting_note")
     if (self.slider_status != prev.slider_status or self.other_names != prev.other_names):
       glob.publisher.publish("match.slider", "slider_update")
     if len(self.messages_plus) > len(prev.messages_plus):

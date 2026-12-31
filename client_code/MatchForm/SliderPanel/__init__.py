@@ -23,13 +23,17 @@ class SliderPanel(SliderPanelTemplate):
   def update_status(self, new_status="not provided"):
     if new_status != "not provided":
       self.item['status'] = new_status
+    is_group = len(self.item.get('them') or []) > 1
+    if is_group:
+      self.placeholder_label.text = "(their sliders will appear here once everyone has submitted)"
     if self.item['status'] in [None, 'waiting']:
       self.title_label.text = 'How full is your "empathy tank"? (Empty: distant/upset, Full: content/open)'                              
       self.title_label.bold = True
       self.left_column_panel.tooltip = ("Once each of you submits, you can compare positions to help decide who receives empathy first. "
                                         "More full usually means it's easier to be curious about what another is feeling and needing.")
     elif self.item['status'] == 'submitted':
-      self.title_label.text = 'Status: Submitted, waiting for other to submit... (Empty: distant/upset, Full: content/open)'                              
+      other = "others" if is_group else "other"
+      self.title_label.text = f'Status: Submitted, waiting for {other} to submit... (Empty: distant/upset, Full: content/open)'                              
       self.title_label.bold = False
       self.left_column_panel.tooltip = ("Once each of you submits, you can compare positions to help decide who receives empathy first. "
                                         "More full usually means it's easier to be curious about what another is feeling and needing.")

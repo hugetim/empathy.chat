@@ -154,7 +154,7 @@ class Profile(ProfileTemplate):
     state = anvil.server.call('get_state')
     top_form = get_open_form()
     top_form.reset_status(state)
-    if state['status'] not in ["pinging", "matched"]:
+    if state['status'] not in ["pinging", "matched", "waiting"]:
       top_form.content.propose(specified_users=[self.item])
     else:
       alert("Unable to propose exchange just now. Please try again later.")

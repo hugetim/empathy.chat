@@ -7,9 +7,8 @@ from . import network_interactor as ni
 from . import request_interactor as ri
 from .exceptions import RowMissingError, UnauthorizedError
 from . import exchange_gateway
-from .exchanges import Exchange
-from .requests import ExchangeFormat
-from . import portable as port
+from .request_gateway import RequestRecord
+from . import notifies as n
 from . import helper as h
 from . import parameters as p
 
@@ -39,6 +38,7 @@ def _match_dict(user_id, exchange):
           'duration_minutes': exchange.exchange_format.duration,
           'note': exchange.exchange_format.note,
           'match_id': exchange.exchange_id,
+          'user_names': {u_id: sm.get_other_user(u_id)['first_name'] for u_id in exchange.theirs['user_id']},
          }
 
 
@@ -57,34 +57,53 @@ def current_user_exchange(user, to_join=False, record=False):
   return out
 
 
-def commence_user_exchange(user):
+def confirm_ready(user):
+  """Mark a pinged user as ready, putting everyone in the chat once all are"""
   exchange_record = current_user_exchange(user, to_join=True, record=True)
-  sm.my_assert(not exchange_record.entity.already_commenced, "exchange should not be already commenced")
-  exchange_record.commence()
+  if exchange_record and not exchange_record.entity.already_commenced:
+    others = [u for u in exchange_record.users if u != user]
+    for u in others:
+      u.update()
+    if any(u['status'] == "pinged" for u in others):
+      user['status'] = "waiting"
+    else:
+      exchange_record.commence()
   user.update()
 
 
 @tables.in_transaction
-def commence_user_exchange_in_transaction(user):
-  commence_user_exchange(user)
+def confirm_ready_in_transaction(user):
+  confirm_ready(user)
 
 
 @authenticated_callable
 def join_exchange(exchange_id):
+  from . import matcher
   user = sm.get_acting_user()
   _join_exchange_update(user, exchange_id)
+  matcher.propagate_update_needed(user)
+  return matcher.get_state(user.get_id(), force_refresh=True)
 
 
-@tables.in_transaction(relaxed=True)
+@tables.in_transaction
 def _join_exchange_update(user, exchange_id):
   user_id = user.get_id()
   exchange_record = repo.ExchangeRecord.from_id(exchange_id)
-  if user_id not in exchange_record.entity.user_ids:
+  exchange = exchange_record.entity
+  if user_id not in exchange.user_ids:
     raise UnauthorizedError("You are not a participant in that exchange.")
-  exchange_record.entity.set_my(user_id)
-  exchange_record.entity.my['entered_dt'] = sm.now()
+  if not exchange.current:
+    return
+  exchange.set_my(user_id)
+  exchange.my['entered_dt'] = sm.now()
   exchange_record.save()
-  user['status'] = "matched"
+  if exchange.must_gather_first and not exchange.has_started:
+    user['status'] = "waiting"
+  else:
+    exchange_record.close_requests()
+    for u in exchange_record.users:
+      if u.get_id() in exchange.currently_matched_user_ids:
+        u['status'] = "matched"
 
 
 @sm.background_task_with_reporting
@@ -113,14 +132,14 @@ def prune_no_show_exchanges():
         er.end()
 
 
-def ping(user, exchange):
-  user_ids = exchange.user_ids.copy()
-  user_ids.remove(user.get_id())
+def ping(user, exchange, is_addition=False):
+  """Notify the others in the exchange (or everyone, if `user` is None)"""
   anvil.server.launch_background_task(
     'pings',
-    user_ids=user_ids,
+    user_ids=[u_id for u_id in exchange.user_ids if user is None or u_id != user.get_id()],
     start=None if exchange.start_now else exchange.start_dt,
     duration=exchange.exchange_format.duration,
+    added_user=user if is_addition else None,
   )    
 
   
@@ -146,7 +165,7 @@ def _init_match_form_already_matched(user_id):
   other_users = [u for u in exchange_record.users if u != user]
   _update_other_users(other_users)
   return dict(request_id=None,
-              jitsi_code=exchange.room_code,
+              jitsi_code=h.new_jitsi_code() if user['status'] == "waiting" else exchange.room_code,
               duration=exchange.exchange_format.duration,
               my_slider_value=exchange.my['slider_value'],
               my_how_empathy=user['how_empathy'],
@@ -200,13 +219,26 @@ def _update_match_form_already_matched(user, exchange_record):
     er.save()
     _update_other_users(other_users)
   messages_out = ni.get_message_dicts(user, other_users[0]) if len(other_users) == 1 else ni.get_message_dicts(user, messages=repo.get_exchange_messages(exchange_record, user))
-  return dict(
+  out = dict(
     status=user['status'],
     them=_them(exchange, other_users),
     my_slider_value=exchange.my['slider_value'],
     message_items=messages_out,
-    jitsi_code=exchange.room_code,
   )
+  if user['status'] == "waiting":
+    out['waiting_note'] = _waiting_to_gather_note(exchange, other_users)
+  else:
+    out['jitsi_code'] = exchange.room_code
+  return out
+
+
+def _waiting_to_gather_note(exchange, other_users):
+  if exchange.start_now:
+    awaited = [u for u in other_users if u['status'] == "pinged"]
+  else:
+    awaited = [u for u in other_users if not exchange.participant_by_id(u.get_id())['entered_dt']]
+  names = h.series_str([u['first_name'] for u in awaited])
+  return f"The chat will begin once everyone is here. Waiting for {names}..." if awaited else ""
 
 
 def _update_other_users(other_users):
@@ -241,58 +273,156 @@ def _update_match_form_not_matched(user):
   matcher.propagate_update_needed(user)
   return dict(
     status=user['status'],
+    waiting_note=ri.waiting_note(user, request_record.entity) if request_record else "",
   )
 
 
-def ping_cancel(user):
-  from . import notifies as n
-  exchange_manager = ExchangeManager()
-  exchange_manager.ping_cancel(user)
-  for u in exchange_manager.users_to_notify:
-    n.notify_match_cancel_bg(u, start=None, canceler_name=sm.name(user, to_user=u))
-
-
-class ExchangeManager:
+class ExchangeLeaver:
+  """Takes a user out of an exchange, deciding what that means for the others"""
   @tables.in_transaction
-  def ping_cancel(self, user):
-    exchange_record = current_user_exchange(user, to_join=True, record=True)
-    if sm.DEBUG:
-      print(f"ping_cancel, {exchange_record.record_id}")
-    self.users_to_notify = [u for u in exchange_record.users if u != user]
-    exchange_record.ping_cancel(exchange_record.users)
-    self.start_dt = exchange_record.entity.start_dt
-  
-  @tables.in_transaction(relaxed=True)
-  def cancel_exchange(self, user, exchange_id):
-    if sm.DEBUG:
-      print(f"cancel_exchange, {exchange_id}")
-    exchange_record = repo.ExchangeRecord.from_id(exchange_id)
-    self.users_to_notify = [u for u in exchange_record.users if u != user]
-    exchange_record.end()
-    self.start_dt = exchange_record.entity.start_dt
+  def leave(self, user, exchange_id=None):
+    """Take user out of the specified exchange (or else their current one)
 
-  @tables.in_transaction
-  def complete_exchange(self, user):
-    exchange_record = current_user_exchange(user, record=True)
+    Afterward, self.outcome is one of:
+      None: there was nothing to leave
+      "continues": enough people remain
+      "waiting": it hadn't started yet, so the others go back to waiting for someone else to join
+      "cancelled": the exchange is over for everyone
+    """
+    self.outcome = None
+    self.users_to_notify = []
+    exchange_record = (
+      repo.ExchangeRecord.from_id(exchange_id) if exchange_id
+      else current_user_exchange(user, to_join=True, record=True)
+    )
+    if not exchange_record or not exchange_record.entity.current or user.get_id() not in exchange_record.entity.user_ids:
+      return
+    exchange = self.exchange = exchange_record.entity
+    exchange.set_my(user.get_id())
+    others = [p for p in exchange.others if not p['complete_dt']]
+    self.has_started = exchange.has_started
+    self.remaining_user_ids = [p['user_id'] for p in others if p['entered_dt'] or not self.has_started]
+    not_entered_ids = [p['user_id'] for p in others if not p['entered_dt']]
+    others_rows = [u for u in exchange_record.users if u != user]
+    self.outcome = self._outcome(exchange, others_rows)
+    if self.outcome == "continues":
+      self._leave_others_to_continue(exchange_record, user)
+      if self.has_started:
+        return
+    elif self.outcome == "waiting":
+      self._return_others_to_waiting(exchange_record, others_rows)
+      if exchange.start_now:
+        return # they'll see this for themselves
+    else:
+      exchange.my['complete_dt'] = sm.now() if exchange.my['entered_dt'] else None
+      if exchange.my['entered_dt'] or exchange.start_now:
+        user['status'] = None
+      exchange_record.save()
+      exchange_record.end()
+    self.users_to_notify = [u for u in others_rows if u.get_id() in (not_entered_ids if self.has_started else self.remaining_user_ids)]
+
+  def _outcome(self, exchange, others_rows):
+    n_remaining = len(self.remaining_user_ids)
+    min_size = max((p['min_size'] for p in exchange.others), default=exchange.min_size)
+    max_size = min((p['max_size'] for p in exchange.others), default=exchange.max_size)
+    if self.has_started:
+      return "continues" if n_remaining >= min_size else "cancelled"
+    remaining_rows = [u for u in others_rows if u.get_id() in self.remaining_user_ids]
+    if n_remaining < 2 or not are_linked(remaining_rows, max_size):
+      return "cancelled"
+    if n_remaining >= min_size:
+      return "continues"
+    request_by_user = {rr.entity.user: rr.entity for rr in self._request_records(exchange)}
+    is_too_late = not exchange.start_now and any(r.is_expired(sm.now()) for r in request_by_user.values())
+    return "cancelled" if is_too_late else "waiting"
+
+  def _request_records(self, exchange):
+    return [
+      RequestRecord.from_id(p['request_id']) for p in exchange.participants
+      if p['user_id'] in self.remaining_user_ids
+    ]
+
+  def _leave_others_to_continue(self, exchange_record, user):
     exchange = exchange_record.entity
-    self.start_dt = exchange.start_dt
-    self.user_ids_not_yet_entered = [p['user_id'] for p in exchange.others if not p['entered_dt']]
-    _complete_exchange(exchange_record, user)
+    if exchange.my['entered_dt']:
+      user['status'] = None
+    if self.has_started and exchange.my['entered_dt']:
+      exchange.my['complete_dt'] = sm.now() # still listed, so that the others can see who has left
+    else:
+      RequestRecord.from_id(exchange.my['request_id']).close()
+      exchange.participants.remove(exchange.my)
+      exchange.set_my(self.remaining_user_ids[0])
+    exchange_record.save()
+    if not exchange.already_commenced:
+      self._reopen_requests(exchange)
+
+  def _return_others_to_waiting(self, exchange_record, others_rows):
+    exchange = exchange_record.entity
+    exchange_record.end()
+    self._reopen_requests(exchange)
+    if exchange.start_now:
+      for u in others_rows:
+        u['status'] = "requesting"
+
+  def _reopen_requests(self, exchange):
+    now = sm.now()
+    for rr in self._request_records(exchange):
+      if exchange.start_now:
+        rr.entity.expire_dt = ri.waiting_expire_dt()
+      if not rr.entity.is_expired(now):
+        rr.entity.current = True
+        if rr.entity.is_acceptance:
+          rr.entity.with_users = [u_id for u_id in self.remaining_user_ids if u_id != rr.entity.user]
+        rr.save()
+
+  def look_for_replacement(self):
+    """Match those remaining with anyone else who is already waiting, returning whether successful"""
+    if self.exchange.start_now or self.exchange.already_commenced:
+      return False
+    manager = ri.RequestManager()
+    manager.rematch(self._request_records(self.exchange)[0].record_id)
+    if manager.exchange:
+      ping(None, manager.exchange)
+    return bool(manager.exchange)
 
 
-def _complete_exchange(exchange_record, user):
-  exchange = exchange_record.entity
-  reset_my_status = exchange.current and exchange.my['entered_dt'] and not exchange.my['complete_dt']
-  exchange.my['complete_dt'] = sm.now()
-  if all([(p['complete_dt'] or not p['entered_dt']) for p in exchange.others]):
-    exchange.current = False
-  _save_complete_exchange(exchange_record, user, reset_my_status)
+def are_linked(users, max_size):
+  from .matching import Eligibility
+  return Eligibility([], users=users).are_linked([u.get_id() for u in users], max_size)
 
 
-def _save_complete_exchange(exchange_record, user, reset_my_status):
-  if reset_my_status:
-    user['status'] = None
-  exchange_record.save()
+def leave_exchange(user, exchange_id):
+  _leave(user, exchange_id)
+
+
+def leave_current_exchange(user):
+  _leave(user)
+
+
+def _leave(user, exchange_id=None):
+  leaver = ExchangeLeaver()
+  leaver.leave(user, exchange_id)
+  if leaver.outcome is None:
+    user['status'] = None if exchange_id is None else user['status']
+    return
+  if leaver.outcome != "cancelled" and not leaver.has_started and leaver.look_for_replacement():
+    return
+  start_dt = None if leaver.exchange.start_now else leaver.exchange.start_dt
+  for u in leaver.users_to_notify:
+    name = sm.name(user, to_user=u)
+    if leaver.outcome == "cancelled":
+      n.notify_match_cancel_bg(u, start=start_dt, canceler_name=name)
+    else:
+      others = [sm.get_other_user(u_id) for u_id in leaver.remaining_user_ids if u_id != u.get_id()]
+      other_names = h.series_str([sm.name(u2, to_user=u) for u2 in others])
+      next_step = (
+        f"You're still scheduled to meet with {other_names}." if leaver.outcome == "continues"
+        else f"You and {other_names} are now waiting for someone else to join. We'll let you know if someone does."
+      )
+      n.notify_essential_bg(
+        u, "change to your upcoming chat",
+        f"{name} is no longer able to join your empathy chat, scheduled to start {n.when_str(start_dt, u)}. {next_step}",
+      )
 
 
 @authenticated_callable
@@ -300,13 +430,8 @@ def match_complete(user_id=""):
   """Switch 'complete' to true in matches table for user"""
   print(f"match_complete, {user_id}")
   from . import matcher
-  from . import notifies as n
   user = sm.get_acting_user(user_id)
-  exchange_manager = ExchangeManager()
-  exchange_manager.complete_exchange(user)
-  for other_user_id in exchange_manager.user_ids_not_yet_entered:
-    other_user = sm.get_other_user(other_user_id)
-    n.notify_match_cancel_bg(other_user, exchange_manager.start_dt, canceler_name=sm.name(user, to_user=other_user))
+  leave_current_exchange(user)
   matcher.propagate_update_needed()
 
 
@@ -314,13 +439,9 @@ def match_complete(user_id=""):
 def cancel_match(match_id, user_id=""):
   """Cancel pending match"""
   from . import matcher
-  from . import notifies as n
   print(f"cancel_match, {match_id}, {user_id}")
   user = sm.get_acting_user(user_id)
-  exchange_manager = ExchangeManager()
-  exchange_manager.cancel_exchange(user, match_id)
-  for u in exchange_manager.users_to_notify:
-    n.notify_match_cancel_bg(u, start=exchange_manager.start_dt, canceler_name=sm.name(user, to_user=u))
+  leave_exchange(user, match_id)
   matcher.propagate_update_needed(user)
   return matcher.get_state(user.get_id(), force_refresh=True)
 

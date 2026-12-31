@@ -42,7 +42,8 @@ class LoginForm(LoginFormTemplate):
     """This method is called when the button is clicked"""
     open_form(self.new_form)
     from .. import glob
-    if glob.MOBILE and self.init_dict['state']['status'] not in ["matched", "requesting", "pinged"]:
+    from .. import parameters
+    if glob.MOBILE and self.init_dict['state']['status'] not in parameters.MATCH_FORM_STATUSES:
       Notification("empathy.chat should work on a mobile device, but some bits function better on a computer.", 
                    timeout=4, style="info").show()
 

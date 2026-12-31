@@ -1,8 +1,9 @@
 import anvil.server
 from anvil import tables
-from .requests import Request, Requests, ExchangeFormat, ExchangeProspect, have_conflicts, prop_to_requests, selected_exchange
+from .requests import Request, Requests, ExchangeProspect, have_conflicts
 from .exchanges import Exchange
 from .relationship import Relationship
+from .matching import Eligibility, potential_matches, open_groups, selected_exchange, relationships, is_included
 from . import request_gateway
 from . import exchange_gateway
 from . import portable as port
@@ -13,9 +14,10 @@ from . import connections as c
 from . import notifies as n
 from . import helper as h
 from .exceptions import InvalidRequestError
-from anvil_extras.logging import TimerLogger
-import time
 from copy import deepcopy
+
+
+UNAVAILABLE_MESSAGE = "Sorry, that empathy chat request is no longer available."
 
 
 repo = request_gateway
@@ -27,10 +29,20 @@ def reset_repo():
   exchange_repo = exchange_gateway
 
 
-def accept_pair_request(user, request_id):
-  accepted_request_record = repo.RequestRecord.from_id(request_id)
-  accept_request = Request.to_accept_pair_request(user.get_id(), accepted_request_record.entity)
-  add_requests(user, Requests([accept_request]))
+def accept_request(user, request_id, users_accepting=(), eligibility=None):
+  """Join the user who made this request, along with `users_accepting` (ids of any others who already have)
+
+  `eligibility`: who else may join (if there would still be room), as a dict of eligible_* arguments
+  """
+  host_request = repo.RequestRecord.from_id(request_id).entity
+  others_accepting = [
+    r for r in repo.current_requests()
+    if r.user in users_accepting and r.has_same_slot(host_request)
+  ]
+  if not host_request.current or len(others_accepting) != len(users_accepting):
+    raise InvalidRequestError(UNAVAILABLE_MESSAGE)
+  accepted = ExchangeProspect([host_request, *others_accepting])
+  add_requests(user, Requests([Request.to_accept(user.get_id(), accepted, eligibility)]))
 
 
 def add_requests(user, requests, link_key=""):
@@ -49,13 +61,17 @@ def edit_requests(user, requests):
   Side effects: Update proposal tables with revision, if valid; match if appropriate; notify
   """
   sm.my_assert(h.all_equal([r.or_group_id for r in requests]), "same or_group")
-  request_editor = RequestManager()
-  _pre_fetch_relevant_rows(requests, user, request_editor.now)
-  request_editor.check_and_save(user, requests)
-  if request_editor.exchange:
-    ei.ping(user, request_editor.exchange)
+  for request in requests:
+    repo.get_exchange_format_row(request.exchange_format) # adds any new row now, since this lookup's cache would outlive a retried transaction
+  manager = RequestManager()
+  manager.check_and_save(user, requests)
+  if manager.exchange:
+    ei.ping(user, manager.exchange, is_addition=manager.is_addition)
+  elif requests[0].is_acceptance:
+    _notify_acceptance(user, requests[0], "has accepted", "We'll let you know once there are enough people.")
   else:
-    request_editor.notify_edit()
+    manager.notify_edit()
+  _notify_released(user, manager.released)
   return requests.or_group_id
 
 
@@ -71,130 +87,125 @@ def _check_requests_valid(user, requests, user_prev_requests):
   # ...by pulling in requests associated with upcoming exchanges to have_conflicts() call
 
 
-def _pre_fetch_relevant_rows(requests, user, now):
-  repo.get_user_row_by_id(requests.user)
-  for request in requests:
-    repo.get_exchange_format_row(request.exchange_format) # to initialize relevant cache pre-transaction
-    out = {}
-    out['with_users'] = [repo.get_user_row_by_id(user_id)
-                        for user_id in request.with_users]
-    out['eligible_users'] = [repo.get_user_row_by_id(user_id)
-                            for user_id in request.eligible_users]
-    out['eligible_groups'] = [repo.get_group_row_by_id(port_group.group_id)
-                              for port_group in request.eligible_groups]
-    out['eligible_invites'] = [repo.get_invite_row_by_id(port_invite.invite_id)
-                              for port_invite in request.eligible_invites]
-  other_request_records, related_prev, unrelated_prev = _relevant_request_records(requests, user, now)
-  _prune_request_records(other_request_records, now)
-  current_visible_requests(user, other_request_records)
-
-
 class RequestManager:
-  def __init__(self):
+  """Saves a user's new or edited requests, scheduling an exchange if they complete a group"""
+  def _init(self, user):
     self.now = sm.now()
-
-  def _init_check_and_save(self, user):
     user.update()
     self._user = user
     self._user_id = user.get_id()
     self.exchange = None
+    self.is_addition = False # whether joining an exchange already scheduled
+    self.released = [] # others' acceptances which had to be cancelled
 
-  def _load_relevant_request_records(self, requests):
-    self._other_request_records, self._related_prev_request_records, self._unrelated_prev_requests = (
-      _relevant_request_records(requests, self._user, self.now)
-    )
-    self._related_prev_requests = Requests([rr.entity for rr in self._related_prev_request_records])
-  
   @tables.in_transaction
   def check_and_save(self, user, requests):
-    with TimerLogger("check_and_save", format="{name}: {elapsed:6.3f} s | {msg}") as timer:
-      self._init_check_and_save(user)
-      requests = Requests(deepcopy(requests))
-      self._load_relevant_request_records(requests)
-      timer.check("_load_relevant_request_records")
-      _check_requests_valid(self._user, requests, self._unrelated_prev_requests)
-      _prune_request_records(self._other_request_records, self.now)
-      timer.check("_prune_request_records")
-      exchange_prospects = _potential_matches(self._user, requests, self._other_request_records)
-      has_enough_exchanges = [ep for ep in exchange_prospects if ep.has_enough]
-      timer.check("exchange_prospects")
-      if has_enough_exchanges:
-        exchange_to_be = selected_exchange(has_enough_exchanges)
-        _process_exchange_requests(exchange_to_be)
-        requests_matched = exchange_to_be.their_requests(self._user_id)
-        _cancel_other_or_group_requests(requests_matched)
-        timer.check("_cancel_other_or_group_requests")
-        requests = Requests([exchange_to_be.my_request(self._user_id)]) # save matching request only
-        _cancel_missing_or_group_requests(requests, self._related_prev_request_records)
-        self._save_requests(requests)
-        timer.check("_save_requests")
-        self._save_exchange(exchange_to_be)
-        timer.check("_save_exchange")
-        self._update_exchange_user_statuses()
-      else:
-        _cancel_missing_or_group_requests(requests, self._related_prev_request_records)
-        timer.check("_cancel_missing_or_group_requests")
-        self._save_requests(requests)
-        timer.check("_save_requests")
-        self._save_exchange_prospects(exchange_prospects)
-        timer.check("_save_exchange_prospects")
-        if requests.start_now:
-          self._user['status'] = "requesting"
-      self._requests = requests
-  
-  def _save_exchange(self, exchange_to_be):
-    self.exchange = Exchange.from_exchange_prospect(exchange_to_be, self.now)
-    with TimerLogger("  _save_exchange", format="{name}: {elapsed:6.3f} s | {msg}") as timer:
-      their_request_ids = exchange_to_be.their_requests(self._user_id).request_ids
-      request_records_matched = [rr for rr in self._other_request_records if rr.record_id in their_request_ids]
-      for rr in request_records_matched:
-        rr.entity = next((r for r in exchange_to_be if r.request_id == rr.record_id))
-        rr.save()
-      repo.cache_request_record_rows(request_records_matched)
-      timer.check("  requests_matched saved")
-      existing_exchange_record = exchange_repo.exchange_record_with_any_request_records(request_records_matched)
-      timer.check("  exchange_record_with_any_request_records")
-      if existing_exchange_record:
-        self.exchange.exchange_id = existing_exchange_record.record_id
-      self._exchange_record = exchange_repo.ExchangeRecord(self.exchange, self.exchange.exchange_id)
-      self._exchange_record.save()
-      self.exchange.exchange_id = self._exchange_record.record_id # for the new record case
-  
-  def _save_requests(self, requests):
+    self._init(user)
+    requests = Requests(deepcopy(requests))
+    other_records, related_prev_records, unrelated_prev_requests = _relevant_request_records(requests, user, self.now)
+    self._related_prev_requests = Requests([rr.entity for rr in related_prev_records])
+    _check_requests_valid(user, requests, unrelated_prev_requests)
+    other_records = _prune_expired(other_records, self.now)
+    prior_acceptances = [
+      rr for rr in repo.acceptances_of(user, records=True)
+      if any(rr.entity.has_same_slot(prev) for prev in self._related_prev_requests)
+    ]
+    exchange_prospects, booked_records = self._find_matches(requests, other_records)
+    if requests[0].is_acceptance and not any(ep.is_with_users_satisfied for ep in exchange_prospects):
+      raise InvalidRequestError(UNAVAILABLE_MESSAGE)
+    match = selected_exchange(exchange_prospects)
+    if match:
+      requests = Requests([match.my_request(self._user_id)]) # the others in the or_group are no longer needed
+    self._save_requests(requests, related_prev_records)
+    self._release_acceptances(prior_acceptances, requests, match)
+    if match:
+      self._schedule(match, booked_records)
+    elif requests.start_now:
+      user['status'] = "requesting"
+    self._requests = requests
+
+  @tables.in_transaction
+  def rematch(self, request_id):
+    """Look for a match for a request that has just been reopened"""
+    request_record = repo.RequestRecord.from_id(request_id)
+    self._init(request_record.user)
+    request = request_record.entity
+    other_records, _, _ = _relevant_request_records([request], self._user, self.now)
+    other_records = _prune_expired(other_records, self.now)
+    exchange_prospects, booked_records = self._find_matches([request], other_records)
+    match = selected_exchange(exchange_prospects) if request.current else None
+    if match:
+      self._schedule(match, booked_records)
+
+  def _find_matches(self, requests, other_records):
+    other_requests = [rr.entity for rr in other_records]
+    other_request_ids = {r.request_id for r in other_requests}
+    booked_records = [er for er in exchange_repo.current_exchanges(records=True) if other_request_ids.intersection(er.entity.request_ids)]
+    eligibility = Eligibility(other_records, self._user, requests)
+    exchange_prospects = potential_matches(
+      requests, other_requests,
+      booked=[er.entity.request_ids for er in booked_records],
+      is_allowed=eligibility.is_allowed,
+    )
+    return exchange_prospects, booked_records
+
+  def _save_requests(self, requests, related_prev_records):
+    kept_ids = {r.request_id for r in requests}
+    self.released += _withdraw([rr for rr in related_prev_records if rr.record_id not in kept_ids])
+    prev_records = {rr.record_id: rr for rr in related_prev_records}
     for request in requests:
-      #print(f"_save_requests request_id: {request.request_id}")
-      matching_prev_records = [rr for rr in self._related_prev_request_records if rr.record_id == request.request_id]
-      if matching_prev_records:
-        request_record = matching_prev_records[0]
+      request_record = prev_records.get(request.request_id)
+      if request_record:
         request.create_dt = request_record.entity.create_dt
-        request.with_users = request.with_users if request.with_users else request_record.entity.with_users
         request_record.entity = request
       else:
         request_record = repo.RequestRecord(request, request.request_id)
       request_record.save()
       request.request_id = request_record.record_id
-      repo.cache_request_record_rows([request_record])
 
-  def _save_exchange_prospects(self, exchange_prospects):
-    repo.clear_eprs_for_rrs(self._related_prev_request_records)
-    for ep in exchange_prospects:
-      repo.ExchangeProspectRecord(ep).save()
-  
-  def _update_exchange_user_statuses(self):
-    if self.exchange.start_now:
-      users = self._exchange_record.users
-      entered_user_ids = self.exchange.currently_matched_user_ids
-      if entered_user_ids:
-        with tables.batch_update:
-          for u in users:
-            if u.get_id() in entered_user_ids:
-              u['status'] = "matched"
+  def _release_acceptances(self, acceptance_records, requests, match):
+    """Cancel acceptances of the user's requests that no longer work after an edit"""
+    eligibility = Eligibility(acceptance_records, self._user, requests)
+    already_released_ids = {rr.record_id for rr in self.released}
+    for rr in acceptance_records:
+      is_matched = bool(match) and rr.record_id in match.request_ids
+      if not is_matched and rr.record_id not in already_released_ids:
+        if match or not potential_matches(requests, [rr.entity], is_allowed=eligibility.is_allowed):
+          self.released += _release(rr, self._user_id)
+
+  def _schedule(self, match, booked_records):
+    """Save the matched requests as an exchange, or add to the one already scheduled for some of them"""
+    self.exchange = Exchange.from_exchange_prospect(match, self.now)
+    exchange_record = next((er for er in booked_records if set(er.entity.request_ids).intersection(match.request_ids)), None)
+    if exchange_record:
+      self.is_addition = True
+      prior_user_ids = exchange_record.entity.user_ids
+      exchange_record.entity.participants.extend([p for p in self.exchange.participants if p['user_id'] not in prior_user_ids])
+      self.exchange = exchange_record.entity
+    else:
+      exchange_record = exchange_repo.ExchangeRecord(self.exchange)
+    exchange_record.save()
+    self.exchange.exchange_id = exchange_record.record_id
+    self._cancel_alternatives(match)
+    if match.is_full or match.start_now:
+      exchange_record.close_requests()
+    self._update_exchange_user_statuses(exchange_record.users)
+
+  def _cancel_alternatives(self, match):
+    or_group_ids = [r.or_group_id for r in match]
+    alternatives = [rr for rr in repo.requests_by_or_group(or_group_ids, records=True) if rr.record_id not in match.request_ids]
+    self.released += _withdraw(alternatives)
+
+  def _update_exchange_user_statuses(self, users):
+    if not self.exchange.start_now:
+      return
+    with tables.batch_update:
+      if self.exchange.already_commenced:
+        for u in users:
+          u['status'] = "matched"
       else:
-        with tables.batch_update:
-          self._user['status'] = "pinging"
-          for u in users:
-            if u != self._user:
-              u['status'] = "pinged"
+        for u in users:
+          u['status'] = "pinging" if u == self._user else "pinged"
   
   def notify_edit(self):
     anvil.server.launch_background_task(
@@ -207,13 +218,6 @@ class RequestManager:
 
 def _requests_ids(requests):
   return {r.request_id for r in requests}, {r.or_group_id for r in requests}
-
-
-def _cancel_missing_or_group_requests(requests, related_prev_request_records):
-  requests_ids, or_group_ids = _requests_ids(requests)
-  for rr in related_prev_request_records:
-    if rr.entity.or_group_id in or_group_ids and rr.entity.request_id not in requests_ids:
-      rr.cancel()
 
 
 def _relevant_request_records(requests, user, now):
@@ -236,43 +240,56 @@ def _relevant_request_records(requests, user, now):
   return other_request_records, related_prev_request_records, unrelated_prev_requests
 
 
-def _potential_matches(user, requests, other_request_records):
-  still_current_other_request_records = [rr for rr in other_request_records if rr.entity.current]
-  other_exchange_prospect_records = repo.request_records_prospects(still_current_other_request_records, records=True)
-  other_exchange_prospects = (
-    [epr.entity for epr in other_exchange_prospect_records] 
-    + [ExchangeProspect([rr.entity]) for rr in still_current_other_request_records]
-  )
-  return get_new_prospects(user, requests, still_current_other_request_records, other_exchange_prospects)
+def _withdraw(request_records):
+  """Cancel requests, along with any acceptances of them that would be left with nobody else to meet
 
-
-def _process_exchange_requests(exchange_prospect):
-  is_full = exchange_prospect.is_full
-  for request in exchange_prospect:
-    if is_full:
-      request.current = False
-    else:
-      other_ep_users = set(exchange_prospect.users) - set(request.user)
-      request.with_users.update(other_ep_users)
-
-
-def _cancel_other_or_group_requests(requests_matched):
-  request_ids = [r.request_id for r in requests_matched]
-  or_group_ids = [r.or_group_id for r in requests_matched]
-  for rr in repo.requests_by_or_group(or_group_ids, records=True):
-    if rr.entity.request_id not in request_ids:
+  Return the records of those acceptances
+  """
+  released = []
+  for rr in request_records:
+    if rr.entity.current:
       rr.cancel()
+      for acceptance_record in list(repo.acceptances_of(rr.user, records=True)):
+        if acceptance_record.entity.has_same_slot(rr.entity):
+          released += _release(acceptance_record, rr.entity.user)
+  return released
 
 
-def _prune_request_records(other_request_records, now):
-  for rr in other_request_records:
-    if rr.entity.is_expired(now):
-      rr.cancel()
+def _release(acceptance_record, user_id):
+  """Note that user_id is no longer among those accepted, cancelling if that leaves nobody"""
+  with_users = [u_id for u_id in acceptance_record.entity.with_users if u_id != user_id]
+  if with_users:
+    acceptance_record.entity.with_users = with_users
+    acceptance_record.save()
+    return []
+  return [acceptance_record] + _withdraw([acceptance_record])
+
+
+def _prune_expired(request_records, now):
+  """Cancel the expired requests, returning the records of those still current"""
+  expired = [rr for rr in request_records if rr.entity.is_expired(now)]
+  dropped_ids = {rr.record_id for rr in expired + _withdraw(expired)}
+  return [rr for rr in request_records if rr.record_id not in dropped_ids]
+
+
+def waiting_expire_dt():
+  import datetime
+  return sm.now() + datetime.timedelta(seconds=p.WAIT_SECONDS)
 
 
 def confirm_wait(request_record):
-  import datetime
-  request_record.update_expire_dt(sm.now() + datetime.timedelta(seconds=p.WAIT_SECONDS))
+  request_record.update_expire_dt(waiting_expire_dt())
+
+
+def waiting_note(user, request):
+  """Describe who else is needed for a user's now request for 3 or more ("" for a pair, for which there's only one possibility)"""
+  if request.min_size < 3:
+    return ""
+  other_ids = {*request.with_users, *(r.user for r in repo.acceptances_of(user) if r.has_same_slot(request))}
+  n_needed = request.min_size - 1 - len(other_ids)
+  names = h.series_str([sm.get_other_user(u_id)['first_name'] for u_id in other_ids])
+  already = f"{names} is waiting too. " if other_ids else ""
+  return f"{already}Waiting for {n_needed} more {'person' if n_needed == 1 else 'people'} to join..."
 
 
 def now_request(user, record=False):
@@ -283,36 +300,64 @@ def now_request(user, record=False):
   return None
 
 
+def prune_or_confirm_now_request(user):
+  """Keep waiting for others to join, unless the request has already expired"""
+  request_record = now_request(user, record=True)
+  if request_record and not request_record.entity.is_expired(sm.now()):
+    confirm_wait(request_record)
+  else:
+    if request_record:
+      _withdraw([request_record])
+    user['status'] = None
+
+
 def cancel_now(user, request_id=None):
-  manager = CancelManager()
-  manager.cancel_now(user, request_id)
-  if manager.user_orig_status == 'requesting': # as opposed to 'pinging'
-    rr = manager.request_record
-    _notify_cancel(all_eligible_users(rr.entity, rr.eligibility_spec), user)
-
-
-class CancelManager:
-  @tables.in_transaction
-  def cancel_now(self, user, request_id):
-    user.update()
-    self.user_orig_status = user['status']
-    if request_id:
-      request_record = repo.RequestRecord.from_id(request_id)
-    else:
-      request_record = now_request(user, record=True)
-    if request_record and request_record.entity.current:
-      request_record.cancel()
-    self.request_record = request_record
+  user.update()
+  if user['status'] in ["pinging", "pinged", "waiting"]: # someone joined in the meantime
+    ei.leave_current_exchange(user)
+    return
+  request_record = repo.RequestRecord.from_id(request_id) if request_id else now_request(user, record=True)
+  if request_record:
+    _cancel_and_notify(user, request_record)
 
 
 def cancel_request(user, request_id):
-  rr = repo.RequestRecord.from_id(request_id)
-  other_or_group_requests = _other_or_group_requests(user, rr)
+  """Cancel the user's request, or the user's acceptance of someone else's"""
+  request_record = repo.RequestRecord.from_id(request_id)
+  if request_record.user != user:
+    request = request_record.entity
+    request_record = next((
+      rr for rr in repo.requests_by_user(user, records=True)
+      if request.user in rr.entity.with_users and rr.entity.has_same_slot(request)
+    ), None)
+  if request_record:
+    _cancel_and_notify(user, request_record)
+
+
+def _cancel_and_notify(user, request_record):
+  request = request_record.entity
+  if request_record.user != user or not request.current or _is_booked(request):
+    return
+  released = _withdraw_in_transaction([request_record])
+  if request.is_acceptance:
+    _notify_acceptance(user, request, "is no longer able to join", "Your request is still open to others.")
+    return
+  eligible_users = all_eligible_users(request, request_record.eligibility_spec)
+  other_or_group_requests = _other_or_group_requests(user, request_record)
   if other_or_group_requests:
-    _notify_edit(all_eligible_users(rr.entity, rr.eligibility_spec), user, other_or_group_requests.notify_info)
+    _notify_edit(eligible_users, user, other_or_group_requests.notify_info)
   else:
-    _notify_cancel(all_eligible_users(rr.entity, rr.eligibility_spec), user)
-  rr.cancel_in_transaction()
+    _notify_cancel(eligible_users, user)
+  _notify_released(user, released)
+
+
+@tables.in_transaction
+def _withdraw_in_transaction(request_records):
+  return _withdraw(request_records)
+
+
+def _is_booked(request):
+  return any(request.request_id in e.request_ids for e in exchange_repo.current_exchanges())
 
 
 def _other_or_group_requests(user, rr):
@@ -321,143 +366,6 @@ def _other_or_group_requests(user, rr):
     r for r in user_prev_requests
     if r.request_id != rr.entity.request_id and r.or_group_id == rr.entity.or_group_id
   ])
-
-
-def relationships(other_users, user):
-  from . import groups_server as g
-  distances = c.distances(other_users, user)
-  group_relationships = g.group_relationships(other_users, user)
-  return {u: Relationship(distance=distances[u],
-                          min_trust_level=min(user['trust_level'], u['trust_level']),
-                          **group_relationships[u],
-                         )
-          for u in other_users}
-
-
-def _get_new_prospects(exchange_prospect, new_requests, distances):
-  new_exchange_prospects = []
-  for new_request in new_requests:
-    new_exchange_prospects.extend(new_request.get_prospects([exchange_prospect], distances))
-  return new_exchange_prospects
-
-
-def get_new_prospects(user, requests, other_request_records, other_exchange_prospects):
-  user_id = user.get_id()
-  all_requesters = {rr.user for rr in other_request_records}
-  other_request_especs = {rr.record_id: rr.eligibility_spec for rr in other_request_records}
-  other_users = {u.get_id(): u for u in all_requesters}
-  rels = relationships(all_requesters, user)
-  requests_eligibility_spec = repo.eligibility_spec(requests[0], user)
-  out = []
-  for ep in other_exchange_prospects:
-    ep_rels = _extend_relationships(rels, ep.distances)
-    if prospect_mutually_eligible(user, requests[0], requests_eligibility_spec, ep_rels, ep, other_request_especs, other_users):
-      new_ep_distances = _distances_update(ep.distances, ep_rels, user_id)
-      out.extend(_get_new_prospects(ep, requests, new_ep_distances))
-  return out
-
-
-def _distances_update(old_distances, ep_rels, user_id):
-  _ep_rels = {u.get_id(): ep_rels[u] for u in ep_rels.keys()}
-  out = {user_id: {u_id: _ep_rels[u_id].distance for u_id in old_distances}}
-  for u_id in old_distances:
-    if u_id != user_id:
-      out[u_id] = old_distances[u_id].copy()
-      out[u_id][user_id] = _ep_rels[u_id].distance
-  return out
-
-
-def current_visible_requests(user, request_records):
-  return [ep[0] for ep in current_visible_prospects(user, [], request_records)]
-
-
-def current_visible_prospects(user, exchange_prospects, request_records):
-  if not request_records:
-    return []
-  all_requesters = {rr.user for rr in request_records}
-  rels = relationships(all_requesters, user)
-  single_exchange_prospects = [ExchangeProspect([rr.entity], temp=True) for rr in request_records if not _request_in_eps(rr.entity, exchange_prospects)]
-  out_prospects = []
-  for ep in (exchange_prospects + single_exchange_prospects):
-    ep_request_records = [rr for rr in request_records if rr.entity in ep]
-    ep_rels = {rr.user: rels[rr.user] for rr in ep_request_records}
-    if is_eligible_for_prospect(user, ep, ep_rels, ep_request_records):
-      out_prospects.append(ep)
-  return out_prospects
-
-
-def prospect_mutually_eligible(user, request, requests_eligibility_spec, rels, ep, other_request_especs, other_users):
-  new_ep = ExchangeProspect(list(ep.requests)+[request], temp=True)
-  for request in ep:
-    other_user = other_users.get(request.user, repo.get_user_row_by_id(request.user))
-    rel = rels[other_user]
-    if not is_eligible(new_ep, other_user, rel, requests_eligibility_spec):
-      return False
-    eligibility_spec = other_request_especs.get(request.request_id, repo.eligibility_spec(request))
-    if not is_eligible(new_ep, user, rel, eligibility_spec):
-      return False
-  return True
-
-
-def is_eligible_for_prospect(user, ep, rels, request_records):
-  other_users = [rr.user for rr in request_records]
-  # rels = relationships(other_users, user)
-  ep_rels = _extend_relationships(rels, ep.distances)
-  for request in ep:
-    other_user = next((u for u in other_users if u.get_id() == request.user))
-    rel = ep_rels[other_user]
-    eligibility_spec = next((rr.eligibility_spec for rr in request_records if rr.user == other_user))
-    if not is_eligible(ep, user, rel, eligibility_spec):
-      return False
-  return True
-
-
-def _extend_relationships(rels, ep_distances):
-  pair_eligible_distances = {u.get_id(): rels[u].distance for u in rels.keys() if rels[u].pair_eligible}
-  if pair_eligible_distances:
-    return {u: _new_rel(u.get_id(), rels[u], pair_eligible_distances, ep_distances) for u in rels.keys()}
-  else:
-    return rels
-
-
-def _new_rel(other_user_id, rel, pair_eligible_distances, ep_distances):
-  alt_distances = [pair_eligible_distances[u_id] + ep_distances[u_id][other_user_id]
-                   for u_id in pair_eligible_distances.keys()
-                   if ep_distances and u_id in ep_distances.keys() and other_user_id in ep_distances[u_id].keys()]
-  if alt_distances:
-    return rel.update_distance(min(rel.distance, *alt_distances))
-  else:
-    return rel
-
-
-def is_eligible(request, other_user, rel, eligibility_spec):
-  included = is_included(eligibility_spec, other_user, rel.distance)
-  return _is_eligible(request, other_user, rel, included)
-
-
-def _is_eligible(request, other_user, rel, included):
-  return (
-    (rel.pair_eligible or (request.max_size >= 3 and rel.eligible))
-    and included
-    and request.has_room_for(other_user.get_id())
-  )
-
-def is_included(eligibility_spec, other_user, distance=None):
-  from . import groups_server as g
-  if eligibility_spec['eligible_all']:
-    return True
-  if other_user in eligibility_spec['eligible_users']:
-    return True
-  if (eligibility_spec['eligible_starred'] and repo.star_row(other_user, eligibility_spec['user'])):
-    return True
-  for group in eligibility_spec['eligible_groups']:
-    if other_user in g.allowed_members_from_group_row(group, eligibility_spec['user']):
-      return True
-  if eligibility_spec['eligible'] and distance is None:
-    distance = c.distance(eligibility_spec['user'], other_user)
-  if eligibility_spec['eligible'] and distance <= eligibility_spec['eligible']:
-    return True
-  return False
 
 
 def _all_included_users(eligibility_spec):
@@ -481,17 +389,17 @@ def _all_included_users(eligibility_spec):
 
 
 def all_eligible_users(request, eligibility_spec):
-  user = eligibility_spec['user']
+  """Return users who could respond to this request on its own"""
   included_users = _all_included_users(eligibility_spec)
-  rels = relationships(included_users, user)
-  eligible_users = set()
-  for user2 in included_users:
-    if _is_eligible(request, user2, rels[user2], included=True):
-      eligible_users.add(user2)
-  return eligible_users
+  rels = relationships(included_users, eligibility_spec['user'])
+  return {u for u in included_users if rels[u].pair_eligible or (request.max_size >= 3 and rels[u].eligible)}
 
 
-def requests_to_props(requests, user):
+def requests_to_props(requests, user, users_accepting=None):
+  """Yield a Proposal for each or_group
+
+  `users_accepting`: dict from request_id to ids of users who have accepted that request
+  """
   or_groups = [[r for r in requests if r.or_group_id == or_group_id]
                 for or_group_id in {r.or_group_id for r in requests}]
   for this_or_group in or_groups:
@@ -499,13 +407,13 @@ def requests_to_props(requests, user):
     sm.my_assert(h.all_equal([(r.user, r.min_size, r.max_size) for r in this_or_group]), "same proposer, sizes")
     times = []
     for r in sorted(this_or_group, key=lambda x: x.pref_order):
-      sm.my_assert(not r.with_users, "no with_users")
       times.append(port.ProposalTime(
         time_id=r.request_id,
         start_now=r.start_now,
         start_date = None if r.start_now else r.start_dt,
         expire_date=r.expire_dt,
         duration=r.exchange_format.duration,
+        users_accepting=(users_accepting or {}).get(r.request_id),
       ))
     user2_id = this_or_group[0].user
     or_group_id = this_or_group[0].or_group_id
@@ -528,56 +436,75 @@ def requests_to_props(requests, user):
 
 def eps_to_props(exchange_prospects, user):
   user_id = user.get_id()
-  for this_ep in exchange_prospects:
-    my_requests = [r for r in this_ep if user_id == r.user]
-    own = bool(my_requests)
-    rep_request = my_requests[0] if own else this_ep[0]
-    user2_id = user_id if own else rep_request.user
-    times = [port.ProposalTime(
-        time_id=rep_request.request_id, ### problem
-        start_now=this_ep.start_now,
-        start_date = None if this_ep.start_now else this_ep.start_dt,
-        expire_date=this_ep.expire_dt,
-        duration=this_ep.exchange_format.duration,
-        users_accepting=[r.user for r in this_ep if r.user != user2_id],
-    )]
-    yield port.Proposal(
-      prop_id=this_ep.prospect_id,
-      user=user2_id,
-      own=own,
-      min_size=this_ep.min_size,
-      max_size=this_ep.max_size,
-      eligible_all=rep_request.eligible_all, ### problem
-      eligible=rep_request.eligible, ### problem
-      eligible_users=rep_request.eligible_users, ### problem
-      eligible_groups=rep_request.eligible_groups, ### problem
-      eligible_starred=rep_request.eligible_starred, ### problem
-      eligible_invites=rep_request.eligible_invites, ### problem
-      note=this_ep.exchange_format.note,
-      times=times
-    )
-
-
-def _request_in_eps(request, exchange_prospects):
   for ep in exchange_prospects:
-    if request.request_id in ep.request_ids:
-      return True
-  return False
+    host_request = min(ep, key=lambda r: (r.is_acceptance, r.create_dt))
+    own = host_request.user == user_id
+    eligibility = {} if own else dict(eligible_all=False, eligible=0, eligible_users=[], eligible_groups=[], eligible_starred=False)
+    yield port.Proposal(
+      prop_id=host_request.request_id,
+      user=host_request.user,
+      own=own,
+      min_size=ep.min_size,
+      max_size=ep.max_size,
+      note=ep.exchange_format.note,
+      times=[port.ProposalTime(
+        time_id=host_request.request_id,
+        start_now=ep.start_now,
+        start_date=None if ep.start_now else ep.start_dt,
+        expire_date=ep.expire_dt,
+        duration=ep.exchange_format.duration,
+        users_accepting=[r.user for r in ep if r is not host_request],
+      )],
+      **eligibility,
+    )
 
 
 def get_visible_requests_as_port_view_items(user):
   user_id = user.get_id()
-  current_rrs = list(repo.current_requests(records=True))
-  _prune_request_records(current_rrs, sm.now())
-  still_current_rrs = [rr for rr in current_rrs if rr.entity.current]
-  exchange_prospects = list(repo.request_records_prospects(still_current_rrs))
-  user_requests = [rr.entity for rr in still_current_rrs if rr.user == user] # just display user_requests simply, whether or not part of exchange_prospects
-  others_request_records = [rr for rr in still_current_rrs if rr.user != user] # and not _request_in_eps(rr.entity, exchange_prospects)]
-  # visible_requests = list(current_visible_requests(user, others_request_records))
-  others_exchange_prospects = [ep for ep in exchange_prospects if user_id not in ep.users]
-  visible_exchange_prospects = list(current_visible_prospects(user, others_exchange_prospects, others_request_records))
-  port_proposals = list(eps_to_props(visible_exchange_prospects, user)) + list(requests_to_props(user_requests, user)) # visible_requests + 
-  return port.Proposal.create_view_items(port_proposals)
+  current_records = _prune_expired(list(repo.current_requests(records=True)), sm.now())
+  booked = [set(e.request_ids) for e in exchange_repo.current_exchanges()]
+  all_booked_ids = set().union(*booked)
+  requests = [rr.entity for rr in current_records]
+  own_requests = [r for r in requests if r.user == user_id and r.request_id not in all_booked_ids] # any booked are among upcomings
+  accepted_groups = [
+    ExchangeProspect([r, *(r2 for r2 in requests if r2.user in r.with_users and r2.has_same_slot(r))])
+    for r in own_requests if r.is_acceptance
+  ]
+  users_accepting = {
+    r.request_id: [r2.user for r2 in requests if user_id in r2.with_users and r2.has_same_slot(r)]
+    for r in own_requests
+  }
+  port_proposals = [
+    *eps_to_props(accepted_groups, user),
+    *eps_to_props(joinable_groups(user, current_records, booked), user),
+    *requests_to_props([r for r in own_requests if not r.is_acceptance], user, users_accepting),
+  ]
+  first_names = {rr.entity.user: rr.user['first_name'] for rr in current_records}
+  items = port.Proposal.create_view_items(port_proposals)
+  for item in items:
+    item['user_names'] = {u_id: first_names[u_id] for u_id in [item['prop'].user, *item['prop_time'].users_accepting]}
+  return items
+
+
+def _is_already_accepted(request1, request2):
+  """Whether either request was made by accepting the other"""
+  return request1.has_same_slot(request2) and (request1.user in request2.with_users or request2.user in request1.with_users)
+
+
+def joinable_groups(user, request_records, booked=()):
+  """Return an ExchangeProspect for each group of others that this user may join (omitting those that are just part of another)"""
+  user_id = user.get_id()
+  own_requests = [rr.entity for rr in request_records if rr.user == user]
+  others_records = [
+    rr for rr in request_records
+    if rr.user != user and not any(_is_already_accepted(rr.entity, own_request) for own_request in own_requests)
+  ]
+  if not others_records:
+    return []
+  eligibility = Eligibility(others_records, user)
+  others_groups = open_groups([rr.entity for rr in others_records], booked, eligibility.is_allowed, joining_user_id=user_id)
+  groups = [ep for ep in others_groups if eligibility.can_join(user_id, ep)]
+  return [ep for ep in groups if not any(set(ep.request_ids) < set(ep2.request_ids) for ep2 in groups)]
 
 
 @sm.background_task_with_reporting
@@ -612,6 +539,30 @@ def _get_old_eligible_users(related_prev_requests):
     old_r0 = related_prev_requests[0]
     old_eligibility_spec = repo.eligibility_spec(old_r0)
     return all_eligible_users(old_r0, old_eligibility_spec)
+
+
+def _notify_acceptance(user, request, verb_phrase, next_step):
+  """Let those whose requests were accepted know that `user` has accepted or withdrawn"""
+  if request.start_now:
+    return # they're already in the waiting room, where they can see who else is waiting
+  for user_id in request.with_users:
+    other_user = sm.get_other_user(user_id)
+    n.notify_essential_bg(
+      other_user, "request update",
+      f"{sm.name(user, to_user=other_user)} {verb_phrase} the empathy chat you requested, "
+      f"starting {n.when_str(request.start_dt, other_user)}. {next_step}",
+    )
+
+
+def _notify_released(user, acceptance_records):
+  """Let users know that a request they had accepted is gone"""
+  for rr in acceptance_records:
+    if not rr.entity.start_now and rr.user != user:
+      n.notify_essential_bg(
+        rr.user, "request no longer available",
+        f"{sm.name(user, to_user=rr.user)} is no longer available for the empathy chat you had accepted, "
+        f"starting {n.when_str(rr.entity.start_dt, rr.user)}.",
+      )
 
 
 def _notify_add(users, requester, requests_info):

@@ -4,6 +4,17 @@ import anvil.server
 from .. import helper as h
 from .. import parameters as p
 from .. import portable as port
+from .. import glob
+
+
+def name_component(user_id, names):
+  """Return a component for displaying a user, who may be outside the logged in user's network
+  
+  `names`: dict from user_id to name, for those who are"""
+  port_user = glob.users.get(user_id)
+  if port_user:
+    return Name(item=port_user)
+  return Label(text=names.get(user_id, "someone"), spacing_above="none", spacing_below="none")
 
 
 class Name(NameTemplate):
