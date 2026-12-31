@@ -30,8 +30,7 @@ class MenuForm(MenuFormTemplate):
             + 'or be visible to other users. '
             + 'For help, contact: ' + p.CONTACT_EMAIL,
             dismissible=False)
-    else:
-      self.set_help_link("https://www.loomio.org/join/group/G537YtVTZmNTW1S1KTJnDvUb/")
+    self.set_help_email(p.CONTACT_EMAIL)
     self.connections_link.visible = glob.trust_level >= 2 # show if guest_allowed (DashForm.timer_1)
     self.my_groups_link.visible = glob.trust_level >= 3
     self.test_column_panel.visible = self.item['test_mode']
@@ -50,9 +49,10 @@ class MenuForm(MenuFormTemplate):
     print("refreshing cache")
     glob.populate_lazy_vars(spinner=False)
   
-  def set_help_link(self, url):
-    self.side_help_link.url = url
-    self.link_bar_help.url = url
+  def set_help_email(self, email):
+    for link in (self.side_help_link, self.link_bar_help):
+      link.url = f"mailto:{email}"
+      link.tooltip = f"Email {email}"
     
   def reset_status(self, state):
     """Update form according to current state variables"""
