@@ -2,8 +2,6 @@ from ._anvil_designer import MyTimerTemplate
 from anvil import *
 import anvil.server
 import anvil.users
-import anvil.google.auth, anvil.google.drive
-from anvil.google.drive import app_files
 
 GRAY300 = "#E0E0E0"
 GRAY400 = "#BDBDBD"
